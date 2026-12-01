@@ -569,7 +569,7 @@ export default function RecipientModal({ isOpen, onClose, onSuccess, recipientTo
         <div style={{ height: 'min(500px, 65dvh)' }}>
           {isAddressSearchOpen && (
             <DaumPostcodeEmbed
-              scriptUrl="https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"
+              scriptUrl="https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"
               onComplete={handleComplete}
               autoClose={false}
               style={{ width: '100%', height: '100%' }}
