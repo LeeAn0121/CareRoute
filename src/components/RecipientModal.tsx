@@ -3,8 +3,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { captureAccountStorage } from '@/lib/accountStorage';
-import { geocodeRecipientAddress, isValidCoordinates } from '@/lib/recipientLocation';
+import { geocodeRecipientAddress, hasSavedRecipientPosition, isValidCoordinates, type Coordinates } from '@/lib/recipientLocation';
 import { getRecipientPhotoCanonicalUrl, requireVerifiedStorageAccount } from '@/lib/privateStorage';
+import { Container, Marker, NaverMap } from 'react-naver-maps';
+import MapErrorBoundary from './MapErrorBoundary';
 import PrivateImage from './PrivateImage';
 import { DaumPostcodeEmbed } from 'react-daum-postcode';
 import { IconX, IconSearch, IconCamera, IconUser } from '@tabler/icons-react';
@@ -71,6 +73,11 @@ export default function RecipientModal({ isOpen, onClose, onSuccess, recipientTo
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isAddressSearchOpen, setIsAddressSearchOpen] = useState(false);
+  const [preview, setPreview] = useState<Coordinates | null>(null);
+  const [pickedPosition, setPickedPosition] = useState<Coordinates | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [locationError, setLocationError] = useState('');
+  const positionRequest = useRef<AbortController | null>(null);
   const detailAddressRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
@@ -130,12 +137,49 @@ export default function RecipientModal({ isOpen, onClose, onSuccess, recipientTo
         setExistingPhotoUrl(null);
       }
       setPhotoFile(null);
+      setPreview(null);
+      setPickedPosition(null);
+      setLocating(false);
+      setLocationError('');
       setIsSubmitting(false);
     }
   }, [isOpen, recipientToEdit]);
 
+  useEffect(() => () => positionRequest.current?.abort(), [isOpen, recipientToEdit?.id]);
+
+  const resetPosition = () => {
+    positionRequest.current?.abort();
+    setPreview(null);
+    setPickedPosition(null);
+    setLocating(false);
+    setLocationError('');
+  };
+
+  const showPosition = async () => {
+    positionRequest.current?.abort();
+    const request = new AbortController();
+    positionRequest.current = request;
+    setLocating(true);
+    setLocationError('');
+    try {
+      const coords = await geocodeRecipientAddress(address, detailAddress, request.signal);
+      if (!request.signal.aborted && accountScope.isCurrent()) setPreview(coords);
+    } catch (error) {
+      if (request.signal.aborted || !accountScope.isCurrent()) return;
+      if (recipientToEdit?.address === address && hasSavedRecipientPosition(recipientToEdit)) {
+        setPreview({ lat: recipientToEdit.lat, lng: recipientToEdit.lng });
+        setLocationError('주소 검색에 실패해 기존 마커 주변을 표시합니다.');
+      } else {
+        setLocationError(error instanceof Error ? error.message : '지도 위치를 확인하지 못했습니다.');
+      }
+    } finally {
+      if (!request.signal.aborted) setLocating(false);
+    }
+  };
+
   const handleComplete = (data: any) => {
-    let fullAddress = data.address;
+    resetPosition();
+    let fullAddress = (data.addressType === 'R' ? data.roadAddress : data.jibunAddress) || data.address;
     let extraAddress = '';
 
     if (data.addressType === 'R') {
@@ -175,9 +219,11 @@ export default function RecipientModal({ isOpen, onClose, onSuccess, recipientTo
       const isAddressUnchanged = recipientToEdit != null
         && recipientToEdit.address === address
         && (recipientToEdit.detail_address ?? '') === detailAddress;
-      const coords = isAddressUnchanged && isValidCoordinates(recipientToEdit)
-        ? { lat: recipientToEdit.lat, lng: recipientToEdit.lng }
-        : await geocodeRecipientAddress(address, detailAddress);
+      const coords = pickedPosition ?? (
+        isAddressUnchanged && hasSavedRecipientPosition(recipientToEdit)
+          ? { lat: recipientToEdit.lat, lng: recipientToEdit.lng }
+          : await geocodeRecipientAddress(address, detailAddress)
+      );
 
       if (!accountScope.isCurrent()) throw new Error('계정이 변경되었습니다.');
       let photoUrl = existingPhotoUrl ? getRecipientPhotoCanonicalUrl(existingPhotoUrl) : null;
@@ -384,10 +430,34 @@ export default function RecipientModal({ isOpen, onClose, onSuccess, recipientTo
               label="상세 주소 (동/호수, 층 등)"
               placeholder="예: 101동 302호"
               value={detailAddress}
-              onChange={(e) => setDetailAddress(e.target.value)}
+              onChange={(e) => { resetPosition(); setDetailAddress(e.target.value); }}
               disabled={isSubmitting}
               inputRef={detailAddressRef}
             />
+
+            {address && (
+              <div className="space-y-2">
+                {!preview && <Button type="button" variant="ghost" className="min-h-11" disabled={isSubmitting} loading={locating} onClick={() => void showPosition()}>지도에서 방문 위치 확인</Button>}
+                {locationError && <p role="status" className="text-sm text-foreground/70">{locationError}</p>}
+                {preview && (
+                  <>
+                    <p className="text-sm text-foreground/75">아파트 동이나 출입구의 위치를 지도에서 눌러 지정하세요.</p>
+                    <MapErrorBoundary>
+                      <Container className="h-64 w-full overflow-hidden rounded-2xl border border-surface-border">
+                        <NaverMap defaultCenter={preview} defaultZoom={18} onClick={({ coord }) => {
+                          const point = { lat: coord.y, lng: coord.x };
+                          if (!isSubmitting && isValidCoordinates(point)) setPickedPosition(point);
+                        }}>
+                          <Marker position={pickedPosition ?? preview} />
+                        </NaverMap>
+                      </Container>
+                    </MapErrorBoundary>
+                    <p role="status" className="text-sm font-semibold text-foreground">{pickedPosition ? '지정한 위치는 어르신 정보를 저장하면 반영됩니다.' : '지도에서 위치를 선택하세요.'}</p>
+                    <Button type="button" variant="ghost" className="min-h-11" disabled={isSubmitting} onClick={resetPosition}>지도 위치 지정 취소</Button>
+                  </>
+                )}
+              </div>
+            )}
 
             <div className="flex gap-3">
               <div className="flex-1">

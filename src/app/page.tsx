@@ -25,7 +25,7 @@ import { registerPushSubscription } from '@/lib/notifications';
 import { retryPendingVisitLogs } from '@/lib/pendingVisitLogs';
 import { PRIVATE_STORAGE_TTL_SECONDS, resolveRecipientPhotoUrl } from '@/lib/privateStorage';
 import { loadRecipients, RecipientLoadError } from '@/lib/recipientLoader';
-import { geocodeRecipientAddress, isValidCoordinates } from '@/lib/recipientLocation';
+import { geocodeRecipientAddress, hasSavedRecipientPosition, isValidCoordinates, recipientLocationKey } from '@/lib/recipientLocation';
 import { addressMatchesRegion, getDistricts, getNeighborhoods, PROVINCES } from '@/lib/regions';
 import { supabase } from '@/lib/supabase';
 import { useCurrentLocation } from '@/lib/useCurrentLocation';
@@ -1024,7 +1024,7 @@ useEffect(() => {
     return () => { active = false; };
   }, [mapZoom, mapCenter, mapLoaded, showRegions, showWeatherGrid]);
 
-  const OFFLINE_CACHE_KEY = 'careroute_markers_cache_v1';
+  const OFFLINE_CACHE_KEY = 'careroute_markers_cache_v2';
 
   const fetchMarkers = async () => {
     const scope = captureAccountStorage();
@@ -1039,14 +1039,17 @@ useEffect(() => {
       const rows = await loadRecipients(controller.signal);
       if (!current()) return;
       const hydrated = rows.map(row => {
+        const id = String(row.id);
+        const healthTags = row.health_tags || scope.getItem(`careroute_health_tags_${id}`);
+        if (hasSavedRecipientPosition({ lat: row.lat, lng: row.lng })) return { ...row, health_tags: healthTags };
         let coords = {};
         try {
-          const cached = JSON.parse(scope.getItem(`careroute_geocode_v1_${row.id}`) || 'null');
+          const cached = JSON.parse(scope.getItem(recipientLocationKey(String(row.id))) || 'null');
           if (cached?.address === JSON.stringify([row.address || '', row.detail_address || '']) && Date.now() - cached.savedAt < 7 * 86400_000 && isValidCoordinates(cached)) coords = { lat: cached.lat, lng: cached.lng };
         } catch {}
         const memory = resolvedLocations.current.get(String(row.id));
         if (memory?.address === JSON.stringify([row.address || '', row.detail_address || '']) && isValidCoordinates(memory)) coords = { lat: memory.lat, lng: memory.lng };
-        return { ...row, locationUnresolved: row.lat === 37.5665 && row.lng === 126.9780 && !isValidCoordinates(coords), ...coords, health_tags: row.health_tags || scope.getItem(`careroute_health_tags_${row.id}`) };
+        return { ...row, locationUnresolved: row.lat === 37.5665 && row.lng === 126.9780 && !isValidCoordinates(coords), ...coords, health_tags: healthTags };
       }) as unknown as Recipient[];
       setMarkers(hydrated);
       setLocationRefreshVersion(value => value + 1);
@@ -1103,20 +1106,20 @@ useEffect(() => {
     if (!mapLoaded || !window.naver?.maps?.Service) return;
     const scope = captureAccountStorage();
     const controller = new AbortController();
-    // Search detailed/missing/default locations in the background; list loading never waits for Maps.
-    const pending = markers.filter(row => row.address && (row.detail_address || !isValidCoordinates(row) || (row.lat === 37.5665 && row.lng === 126.9780)));
+    // Only repair missing positions. A saved pin is authoritative.
+    const pending = markers.filter(row => row.address && !hasSavedRecipientPosition(row));
     let index = 0;
     const run = async () => {
       while (index < pending.length && !controller.signal.aborted && scope.isCurrent()) {
         const row = pending[index++];
         const address = JSON.stringify([row.address || '', row.detail_address || '']);
         try {
-          const cached = JSON.parse(scope.getItem(`careroute_geocode_v1_${row.id}`) || 'null');
+          const cached = JSON.parse(scope.getItem(recipientLocationKey(row.id)) || 'null');
           const fresh = cached?.address === address && Date.now() - cached.savedAt < 7 * 86400_000 && isValidCoordinates(cached);
           const coords = fresh ? cached : await geocodeRecipientAddress(row.address, row.detail_address || undefined, controller.signal);
           if (!scope.isCurrent() || controller.signal.aborted) return;
           resolvedLocations.current.set(row.id, { address, lat: coords.lat, lng: coords.lng });
-          try { if (!fresh) scope.setItem(`careroute_geocode_v1_${row.id}`, JSON.stringify({ ...coords, address, savedAt: Date.now() })); } catch { /* Cache quota must not discard the resolved position. */ }
+          try { if (!fresh) scope.setItem(recipientLocationKey(row.id), JSON.stringify({ ...coords, address, savedAt: Date.now() })); } catch { /* Cache quota must not discard the resolved position. */ }
           setMarkers(previous => previous.map(item => item.id === row.id && JSON.stringify([item.address || '', item.detail_address || '']) === address ? { ...item, lat: coords.lat, lng: coords.lng, locationUnresolved: false } : item));
           setSelectedRecipient(previous => previous?.id === row.id && JSON.stringify([previous.address || '', previous.detail_address || '']) === address ? { ...previous, lat: coords.lat, lng: coords.lng, locationUnresolved: false } : previous);
         } catch { /* Retain known coordinates; never replace an unresolved location with a made-up point. */ }
@@ -1205,10 +1208,10 @@ useEffect(() => {
     }
   };
 
-  const handleNavi = (type: 'system' | 'tmap' | 'kakao' | 'naver', lat: number, lng: number, address: string, detailAddress?: string | null) => {
-    const recipient = markers.find(row => row.address === address && (row.detail_address || '') === (detailAddress || ''));
-    if (!isValidCoordinates(recipient || { lat, lng })) { setDataError('이 주소의 위치를 확인하지 못해 길안내를 시작할 수 없습니다. 주소를 확인해 주세요.'); return; }
-    if (recipient) { lat = recipient.lat; lng = recipient.lng; }
+  const handleNavi = (type: 'system' | 'tmap' | 'kakao' | 'naver', target: Recipient) => {
+    const recipient = markers.find(row => row.id === target.id) ?? target;
+    if (!hasSavedRecipientPosition(recipient)) { setDataError('이 주소의 위치를 확인하지 못해 길안내를 시작할 수 없습니다. 주소를 확인해 주세요.'); return; }
+    const { lat, lng } = recipient;
 
     // POI 검색 실패를 방지하기 위해 도착지 명칭을 고정
     const encName = encodeURIComponent('도착지');
@@ -1259,11 +1262,7 @@ useEffect(() => {
     }
   };
 
-  const handleDirections = (lat: number, lng: number, address: string, detail: string | null = null) => {
-    const recipient = markers.find(row => row.address === address && (row.detail_address || '') === (detail || ''));
-    if (!isValidCoordinates(recipient || { lat, lng })) { setDataError('이 주소의 위치를 확인하지 못해 길안내를 시작할 수 없습니다. 주소를 확인해 주세요.'); return; }
-    if (recipient) { lat = recipient.lat; lng = recipient.lng; }
-
+  const handleDirections = (recipient: Recipient) => {
     let prefType: 'system' | 'tmap' | 'kakao' | 'naver' = 'system';
     if (typeof window !== 'undefined') {
       const saved = accountStorage.getItem('careroute_default_navi');
@@ -1271,7 +1270,7 @@ useEffect(() => {
         prefType = saved;
       }
     }
-    handleNavi(prefType, lat, lng, address, detail);
+    handleNavi(prefType, recipient);
   };
 
   const handleNearbySearch = (keyword: '약국' | '병원', lat: number, lng: number) => {
@@ -2309,7 +2308,7 @@ useEffect(() => {
                       }}
                       icon={{
                         content: `
-                          <div class="marker-wrapper relative flex flex-col items-center ${isSelected ? 'scale-115 z-50' : 'scale-100'} transition-transform duration-300">
+                          <div class="marker-wrapper relative flex w-11 flex-col items-center ${isSelected ? 'scale-115 z-50' : 'scale-100'} transition-transform duration-300">
 
                             <div class="relative w-11 h-11 flex items-center justify-center">
                               ${isSelected ? '<div class="absolute -inset-1.5 bg-accent rounded-full opacity-60 animate-ping"></div>' : ''}
@@ -2323,7 +2322,7 @@ useEffect(() => {
                                 </div>
                               ` : ''}
                             </div>
-                            <div class="mt-0.5 px-1.5 py-0.5 ${isSelected ? 'bg-accent text-primary font-black' : isCompleted ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700' : 'bg-surface text-primary'} text-[11px] font-bold rounded-md shadow-sm border border-surface-border whitespace-nowrap transition-colors duration-300 flex items-center gap-1">
+                            <div class="absolute left-1/2 top-full mt-0.5 -translate-x-1/2 px-1.5 py-0.5 ${isSelected ? 'bg-accent text-primary font-black' : isCompleted ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700' : 'bg-surface text-primary'} text-[11px] font-bold rounded-md shadow-sm border border-surface-border whitespace-nowrap transition-colors duration-300 flex items-center gap-1">
                               ${isCompleted ? '<span class="text-emerald-600 dark:text-emerald-400 font-black">✓</span>' : ''}
                               <span>${escapeMarkerText(marker.name)}</span>
                             </div>
@@ -2664,7 +2663,7 @@ useEffect(() => {
                         <div className="grid grid-cols-2 min-[480px]:grid-cols-4 gap-2">
                           <button
                             type="button"
-                            onClick={(e) => { e.stopPropagation(); handleDirections(marker.lat, marker.lng, marker.address, marker.detail_address); }}
+                            onClick={(e) => { e.stopPropagation(); handleDirections(marker); }}
                             className="min-h-11 py-2.5 rounded-[16px] bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-sm font-black flex items-center justify-center gap-1 active:scale-95 transition-all shadow-xs"
                           >
                             <IconNavigation size={15} />
@@ -2732,7 +2731,7 @@ useEffect(() => {
                         </p>
                         <Button
                           variant="dark"
-                          onClick={(e) => { e.stopPropagation(); handleDirections(marker.lat, marker.lng, marker.address, marker.detail_address); }}
+                          onClick={(e) => { e.stopPropagation(); handleDirections(marker); }}
                           className="min-h-11 py-2.5 text-sm w-full mt-auto rounded-[16px]"
                         >
                           길안내
@@ -2765,7 +2764,7 @@ useEffect(() => {
                           </p>
                         </div>
                         <button
-                          onClick={(e) => { e.stopPropagation(); handleDirections(marker.lat, marker.lng, marker.address, marker.detail_address); }}
+                          onClick={(e) => { e.stopPropagation(); handleDirections(marker); }}
                           type="button"
                           className="min-w-11 min-h-11 flex items-center justify-center p-2.5 bg-surface-muted/80 text-foreground/70 rounded-[14px] hover:bg-surface-border transition-colors shrink-0 active:scale-95"
                           aria-label="길안내"
@@ -3060,7 +3059,7 @@ useEffect(() => {
                             >
                               <span aria-label={`${marker.name} ${visitPrimaryLabel(marker, selectedDateKey)}`}>{visitPrimaryLabel(marker, selectedDateKey)}</span>
                             </Button>)}
-                            {['planned', 'in_progress'].includes(getVisit(marker, selectedDateKey).status) && <Button variant="ghost" onClick={() => handleDirections(marker.lat, marker.lng, marker.address, marker.detail_address)} startIcon={<IconNavigation size={18} />} className="min-h-11 whitespace-normal text-sm px-3">길안내</Button>}
+                            {['planned', 'in_progress'].includes(getVisit(marker, selectedDateKey).status) && <Button variant="ghost" onClick={() => handleDirections(marker)} startIcon={<IconNavigation size={18} />} className="min-h-11 whitespace-normal text-sm px-3">길안내</Button>}
 
                           </div>
                           <div className="flex flex-wrap gap-2">
@@ -3346,7 +3345,7 @@ useEffect(() => {
             <div className="grid grid-cols-4 gap-2 mt-3.5 pt-3 border-t border-surface-border/40">
               <button
                 type="button"
-                onClick={() => handleDirections(selectedRecipient.lat, selectedRecipient.lng, selectedRecipient.address, selectedRecipient.detail_address)}
+                onClick={() => handleDirections(selectedRecipient)}
                 className="py-2.5 rounded-[16px] bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-[12px] font-black flex items-center justify-center gap-1 active:scale-95 transition-all shadow-xs"
               >
                 <IconNavigation size={15} />
@@ -3502,7 +3501,7 @@ useEffect(() => {
               {/* One UI 9.0 Quick Action Pill Bar */}
               <div className="grid grid-cols-3 gap-2 my-4">
                 <button
-                  onClick={() => handleDirections(selectedRecipient.lat, selectedRecipient.lng, selectedRecipient.address, selectedRecipient.detail_address)}
+                  onClick={() => handleDirections(selectedRecipient)}
                   className="py-3 px-1 rounded-[20px] bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 flex flex-col items-center justify-center gap-1 active:scale-95 transition-all shadow-sm"
                 >
                   <IconNavigation size={20} />
@@ -3580,7 +3579,7 @@ useEffect(() => {
                 <span className="text-[12px] font-black text-foreground/50 ml-1 block mb-2.5">내비게이션 바로 실행</span>
                 <div className="grid grid-cols-4 gap-2">
                   <button
-                    onClick={() => handleNavi('system', selectedRecipient.lat, selectedRecipient.lng, selectedRecipient.address, selectedRecipient.detail_address)}
+                    onClick={() => handleNavi('system', selectedRecipient)}
                     className="p-2.5 bg-surface border border-surface-border/60 rounded-[18px] flex flex-col items-center justify-center gap-1.5 hover:bg-surface-muted transition-all active:scale-95 shadow-2xs"
                   >
                     <div className="w-6 h-6 rounded-[8px] bg-blue-500/10 text-blue-500 flex items-center justify-center">
@@ -3590,7 +3589,7 @@ useEffect(() => {
                   </button>
 
                   <button
-                    onClick={() => handleNavi('tmap', selectedRecipient.lat, selectedRecipient.lng, selectedRecipient.address, selectedRecipient.detail_address)}
+                    onClick={() => handleNavi('tmap', selectedRecipient)}
                     className="p-2.5 bg-surface border border-surface-border/60 rounded-[18px] flex flex-col items-center justify-center gap-1.5 hover:bg-surface-muted transition-all active:scale-95 shadow-2xs"
                   >
                     <div className="w-6 h-6 rounded-[8px] bg-red-500 text-white flex items-center justify-center font-black text-sm" aria-hidden="true">
@@ -3600,7 +3599,7 @@ useEffect(() => {
                   </button>
 
                   <button
-                    onClick={() => handleNavi('kakao', selectedRecipient.lat, selectedRecipient.lng, selectedRecipient.address, selectedRecipient.detail_address)}
+                    onClick={() => handleNavi('kakao', selectedRecipient)}
                     className="p-2.5 bg-surface border border-surface-border/60 rounded-[18px] flex flex-col items-center justify-center gap-1.5 hover:bg-surface-muted transition-all active:scale-95 shadow-2xs"
                   >
                     <div className="w-6 h-6 rounded-[8px] bg-yellow-400 text-stone-900 flex items-center justify-center" aria-hidden="true">
@@ -3610,7 +3609,7 @@ useEffect(() => {
                   </button>
 
                   <button
-                    onClick={() => handleNavi('naver', selectedRecipient.lat, selectedRecipient.lng, selectedRecipient.address, selectedRecipient.detail_address)}
+                    onClick={() => handleNavi('naver', selectedRecipient)}
                     className="p-2.5 bg-surface border border-surface-border/60 rounded-[18px] flex flex-col items-center justify-center gap-1.5 hover:bg-surface-muted transition-all active:scale-95 shadow-2xs"
                   >
                     <div className="w-6 h-6 rounded-[8px] bg-green-600 text-white flex items-center justify-center font-black text-sm" aria-hidden="true">
@@ -3778,7 +3777,11 @@ useEffect(() => {
         onClose={() => setIsModalOpen(false)}
         onSuccess={() => {
           setIsModalOpen(false);
-          fetchMarkers();
+          if (editingRecipient?.id === selectedRecipient?.id) {
+            setSelectedRecipient(null);
+            setIsDetailModalOpen(false);
+          }
+          void fetchMarkers();
         }}
         recipientToEdit={editingRecipient}
       />

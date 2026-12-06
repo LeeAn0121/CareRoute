@@ -1,4 +1,4 @@
-type Coordinates = { lat: number; lng: number };
+export type Coordinates = { lat: number; lng: number };
 
 /** Reject missing, coerced, non-finite, zero and out-of-range coordinates. */
 export function isValidCoordinates(value: unknown): value is Coordinates {
@@ -12,8 +12,20 @@ export function isValidCoordinates(value: unknown): value is Coordinates {
 }
 
 type GeocodeResponse = {
-  v2?: { addresses?: { x?: string | number; y?: string | number }[] };
+  v2?: { addresses?: { x?: string | number; y?: string | number; roadAddress?: string; jibunAddress?: string }[] };
 };
+
+export function recipientLocationKey(id: string) {
+  return `careroute_geocode_v2_${id}`;
+}
+
+function normalizedAddress(address: string) {
+  return address.normalize('NFKC').replace(/\s*\([^)]*\)\s*$/, '').trim().replace(/\s+/g, ' ');
+}
+
+export function hasSavedRecipientPosition(value: unknown): value is Coordinates {
+  return isValidCoordinates(value) && !(value.lat === 37.5665 && value.lng === 126.9780);
+}
 
 function geocodeQuery(query: string, signal?: AbortSignal): Promise<Coordinates> {
   return new Promise((resolve, reject) => {
@@ -45,13 +57,19 @@ function geocodeQuery(query: string, signal?: AbortSignal): Promise<Coordinates>
       service.geocode({ query }, (status: unknown, response: GeocodeResponse) => {
         if (settled) return;
         try {
-          const item = response?.v2?.addresses?.[0];
-          const coords = { lat: Number(item?.y), lng: Number(item?.x) };
-          if (status === service.Status.OK && isValidCoordinates(coords)) {
-            finish(undefined, coords);
-          } else {
-            finish(new Error('주소의 정확한 위치를 찾을 수 없습니다. 주소를 확인하고 다시 저장해주세요.'));
+          if (status === service.Status.OK) {
+            for (const item of response?.v2?.addresses ?? []) {
+              const matches = [item.roadAddress, item.jibunAddress].some(
+                candidate => typeof candidate === 'string' && normalizedAddress(candidate) === query
+              );
+              const coords = { lat: Number(item.y), lng: Number(item.x) };
+              if (matches && isValidCoordinates(coords)) {
+                finish(undefined, coords);
+                return;
+              }
+            }
           }
+          finish(new Error('일치하는 주소의 좌표를 찾지 못했습니다. 주소를 다시 선택해 주세요.'));
         } catch {
           finish(new Error('주소 검색 응답을 확인할 수 없습니다. 다시 저장해주세요.'));
         }
@@ -62,19 +80,19 @@ function geocodeQuery(query: string, signal?: AbortSignal): Promise<Coordinates>
   });
 }
 
-/** Browser-only Naver lookup: full address first, then the exact base address. */
+/** Accept a detailed result only when the provider returns the full address. */
 export async function geocodeRecipientAddress(
   address: string,
   detailAddress?: string,
   signal?: AbortSignal,
 ): Promise<Coordinates> {
   if (signal?.aborted) throw new DOMException('주소 검색이 취소되었습니다.', 'AbortError');
-  const base = address.trim();
+  const base = normalizedAddress(address);
   const detail = detailAddress?.trim();
   if (!base) throw new Error('주소를 입력해주세요.');
   if (detail) {
     try {
-      return await geocodeQuery(`${base} ${detail}`, signal);
+      return await geocodeQuery(normalizedAddress(`${base} ${detail}`), signal);
     } catch (error) {
       if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
     }
