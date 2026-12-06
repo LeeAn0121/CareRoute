@@ -38,6 +38,7 @@ export default function RecipientPositionModal({ recipient, mapReady, fallbackCe
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [needsReload, setNeedsReload] = useState(false);
   const saveInFlight = useRef(false);
   const lookupRequest = useRef<AbortController | null>(null);
   const mapRef = useRef<ComponentRef<typeof NaverMap>>(null);
@@ -56,7 +57,7 @@ export default function RecipientPositionModal({ recipient, mapReady, fallbackCe
         const point = hasSavedRecipientPosition(data) ? { lat: data.lat, lng: data.lng } : null;
         setStored(data);
         setOrigin(point);
-        setDraft(null);
+        setNeedsReload(false);
       } catch (cause) {
         if (!request.signal.aborted && scope.isCurrent()) {
           setError(cause instanceof Error ? cause.message : '지도 위치를 불러오지 못했습니다.');
@@ -141,13 +142,11 @@ export default function RecipientPositionModal({ recipient, mapReady, fallbackCe
 
   const reload = () => {
     setError('');
-    setStored(null);
-    setOrigin(null);
     lookupRequest.current?.abort();
     lookupRequest.current = null;
     setSearching(false);
     setLookupMessage('');
-    clearDraft();
+    setNeedsReload(true);
     setLoading(true);
     setAttempt(value => value + 1);
   };
@@ -156,7 +155,7 @@ export default function RecipientPositionModal({ recipient, mapReady, fallbackCe
 
   const save = async () => {
     const scope = captureAccountStorage();
-    if (!draft || !stored || !changed || saveInFlight.current || !scope.isCurrent()) return;
+    if (!draft || !stored || !changed || loading || needsReload || saveInFlight.current || !scope.isCurrent()) return;
     saveInFlight.current = true;
     setSaving(true);
     setError('');
@@ -168,7 +167,10 @@ export default function RecipientPositionModal({ recipient, mapReady, fallbackCe
       const { data, error } = await update.select('lat,lng').maybeSingle<Coordinates>();
       if (!scope.isCurrent()) return;
       if (error) throw new Error('위치를 저장하지 못했습니다. 연결 상태를 확인하고 다시 시도해 주세요.');
-      if (!isValidCoordinates(data)) throw new Error('주소나 위치가 변경되었습니다. 저장된 위치를 다시 불러와 주세요.');
+      if (!isValidCoordinates(data)) {
+        setNeedsReload(true);
+        throw new Error('서버에서 위치 저장을 확인하지 못했습니다. 최신 저장 정보를 불러온 뒤 다시 저장해 주세요.');
+      }
       onSaved(data);
     } catch (cause) {
       if (scope.isCurrent()) setError(cause instanceof Error ? cause.message : '위치를 저장하지 못했습니다.');
@@ -195,6 +197,12 @@ export default function RecipientPositionModal({ recipient, mapReady, fallbackCe
           <IconButton aria-label="위치 수정 닫기" className="min-h-11 min-w-11 shrink-0" disabled={saving} onClick={onClose}><IconX size={20} /></IconButton>
         </div>
         {loading && <p role="status" className="text-sm">저장된 위치를 불러오는 중입니다.</p>}
+        {attempt > 0 && !loading && !needsReload && !error && (
+          <p role="status" className="text-sm">
+            {changed ? '최신 저장 정보를 확인했습니다. 선택한 위치를 다시 저장할 수 있습니다.'
+              : draft ? '선택한 위치가 이미 저장되어 있습니다.' : '최신 저장 정보를 확인했습니다.'}
+          </p>
+        )}
         {stored && (
           <>
             <div className="rounded-xl border border-surface-border bg-surface-muted p-3">
@@ -258,13 +266,13 @@ export default function RecipientPositionModal({ recipient, mapReady, fallbackCe
         {error && (
           <div role="alert" className="space-y-2 rounded-xl border border-surface-border p-3 text-sm">
             <p>{error}</p>
-            <Button type="button" variant="ghost" className="min-h-11" disabled={saving} onClick={reload}>저장된 위치 다시 불러오기</Button>
+            <Button type="button" variant="ghost" className="min-h-11" disabled={saving || loading} onClick={reload}>최신 저장 정보 불러오기</Button>
           </div>
         )}
         <div className="flex flex-wrap gap-2 border-t border-surface-border pt-3">
           {(draft || coordinateFieldsChanged) && <Button type="button" variant="ghost" className="min-h-11" disabled={saving} onClick={clearDraft}>되돌리기</Button>}
           <Button type="button" variant="ghost" className="min-h-11 grow" disabled={saving} onClick={onClose}>취소</Button>
-          <Button type="button" className="min-h-11 grow" disabled={!changed || coordinateFieldsChanged} loading={saving} onClick={() => void save()}>위치 저장</Button>
+          <Button type="button" className="min-h-11 grow" disabled={!changed || coordinateFieldsChanged || loading || needsReload} loading={saving} onClick={() => void save()}>위치 저장</Button>
         </div>
       </div>
     </Modal>
