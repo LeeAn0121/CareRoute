@@ -236,11 +236,15 @@ export function Modal({
   onClose,
   children,
   closeOnBackdrop = true,
+  title = '대화 상자',
+  description = 'CareRoute 다이얼로그',
 }: {
   open: boolean;
   onClose: () => void;
   children: ReactNode;
   closeOnBackdrop?: boolean;
+  title?: string;
+  description?: string;
 }) {
   const returnFocus = useRef<HTMLElement | null>(null);
   return (
@@ -299,8 +303,8 @@ export function Modal({
                   <div className="no-print pt-3 pb-1 flex justify-center sm:hidden">
                     <div className="w-10 h-1.5 rounded-full bg-foreground/20" />
                   </div>
-                  <Dialog.Title className="sr-only">대화 상자</Dialog.Title>
-                  <Dialog.Description className="sr-only">CareRoute 다이얼로그</Dialog.Description>
+                  <Dialog.Title className="sr-only">{title}</Dialog.Title>
+                  <Dialog.Description className="sr-only">{description}</Dialog.Description>
                   {children}
                 </motion.div>
               </Dialog.Content>

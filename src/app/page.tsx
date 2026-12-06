@@ -3793,6 +3793,8 @@ useEffect(() => {
         <RecipientPositionModal
           key={positionRecipient.id}
           recipient={positionRecipient}
+          mapReady={mapLoaded}
+          fallbackCenter={mapCenter}
           onClose={() => setPositionRecipient(null)}
           onSaved={position => {
             const id = positionRecipient.id;
