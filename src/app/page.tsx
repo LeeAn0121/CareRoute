@@ -11,6 +11,7 @@ import MonthCalendar from '@/components/MonthCalendar';
 import PrintProfileModal from '@/components/PrintProfileModal';
 import PrivateImage from '@/components/PrivateImage';
 import RecipientModal from '@/components/RecipientModal';
+import RecipientPositionModal from '@/components/RecipientPositionModal';
 import ScheduleAddModal from '@/components/ScheduleAddModal';
 import ScheduleManageModal from '@/components/ScheduleManageModal';
 import SettingsView from '@/components/SettingsView';
@@ -153,6 +154,7 @@ function MainApp({ accountEmail, onSignOut }: { accountEmail?: string; onSignOut
   const [mapSearchQuery, setMapSearchQuery] = useState('');
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [positionRecipient, setPositionRecipient] = useState<Recipient | null>(null);
   const [editingRecipient, setEditingRecipient] = useState<Recipient | null>(null);
   const [completingRecipient, setCompletingRecipient] = useState<Recipient | null>(null);
   const [completingDateKey, setCompletingDateKey] = useState('');
@@ -1120,8 +1122,15 @@ useEffect(() => {
           if (!scope.isCurrent() || controller.signal.aborted) return;
           resolvedLocations.current.set(row.id, { address, lat: coords.lat, lng: coords.lng });
           try { if (!fresh) scope.setItem(recipientLocationKey(row.id), JSON.stringify({ ...coords, address, savedAt: Date.now() })); } catch { /* Cache quota must not discard the resolved position. */ }
-          setMarkers(previous => previous.map(item => item.id === row.id && JSON.stringify([item.address || '', item.detail_address || '']) === address ? { ...item, lat: coords.lat, lng: coords.lng, locationUnresolved: false } : item));
-          setSelectedRecipient(previous => previous?.id === row.id && JSON.stringify([previous.address || '', previous.detail_address || '']) === address ? { ...previous, lat: coords.lat, lng: coords.lng, locationUnresolved: false } : previous);
+          const applyResolvedPosition = (item: Recipient): Recipient => {
+            const matches = item.id === row.id
+              && JSON.stringify([item.address || '', item.detail_address || '']) === address;
+            return matches && !hasSavedRecipientPosition({ ...item })
+              ? { ...item, lat: coords.lat, lng: coords.lng, locationUnresolved: false }
+              : item;
+          };
+          setMarkers(previous => previous.map(applyResolvedPosition));
+          setSelectedRecipient(previous => previous ? applyResolvedPosition(previous) : previous);
         } catch { /* Retain known coordinates; never replace an unresolved location with a made-up point. */ }
       }
     };
@@ -3341,6 +3350,10 @@ useEffect(() => {
               </button>
             </div>
 
+            <Button type="button" variant="ghost" className="mt-2 min-h-11 text-sm" startIcon={<IconMapPin size={17} />} onClick={() => setPositionRecipient(selectedRecipient)}>
+              위치 수정
+            </Button>
+
             {/* Quick Action Buttons */}
             <div className="grid grid-cols-4 gap-2 mt-3.5 pt-3 border-t border-surface-border/40">
               <button
@@ -3390,7 +3403,7 @@ useEffect(() => {
 
       {/* 어르신 상세 팝업 - One UI 9.0 Hero Bottom Sheet / Dialog */}
       <Modal
-        open={Boolean(selectedRecipient && (activeTab === 'route' || isDetailModalOpen))}
+        open={Boolean(!positionRecipient && selectedRecipient && (activeTab === 'route' || isDetailModalOpen))}
         onClose={() => {
           setSelectedRecipient(null);
           setIsDetailModalOpen(false);
@@ -3518,6 +3531,10 @@ useEffect(() => {
                   <span className="text-[12px] font-black">출력</span>
                 </button>
               </div>
+
+              <Button type="button" variant="ghost" className="min-h-11" onClick={() => setPositionRecipient(selectedRecipient)}>
+                위치 수정
+              </Button>
 
               {/* Today Completed Visit Memo Inset */}
               {isSelectedVisitCompleted(selectedRecipient) && getVisit(selectedRecipient, detailDateKey).memo && (
@@ -3771,6 +3788,26 @@ useEffect(() => {
           setManagingScheduleRecipient(null);
         }}
       />
+
+      {positionRecipient && (
+        <RecipientPositionModal
+          key={positionRecipient.id}
+          recipient={positionRecipient}
+          onClose={() => setPositionRecipient(null)}
+          onSaved={position => {
+            const id = positionRecipient.id;
+            const applyPosition = (row: Recipient) => row.id === id
+              ? { ...row, ...position, locationUnresolved: false }
+              : row;
+            setMarkers(rows => rows.map(applyPosition));
+            setSelectedRecipient(row => row ? applyPosition(row) : row);
+            autoCenterLocation.current = false;
+            setMapCenter(position);
+            setPositionRecipient(null);
+            void fetchMarkers();
+          }}
+        />
+      )}
 
       <RecipientModal
         isOpen={isModalOpen}
