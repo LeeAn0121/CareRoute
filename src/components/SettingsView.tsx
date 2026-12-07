@@ -796,7 +796,7 @@ export default function SettingsView({
                 </div>
 
                 {/* 사전 알림 리드타임 설정 */}
-                <div id="section-lead" className="px-4 py-3.5 flex flex-col gap-2">
+                <div id="section-lead" className="grid min-w-0 gap-2 px-4 py-3.5">
                   <div>
                     <span id="settings-lead-label" className="text-base font-bold text-foreground tracking-tight block">
                       사전 리마인더 알림 시점
@@ -871,7 +871,7 @@ export default function SettingsView({
                 </div>
 
                 {/* 강조 컬러 테마 */}
-                <div id="section-color" className="px-4 py-3.5 flex flex-col gap-2.5">
+                <div id="section-color" className="grid min-w-0 gap-2.5 px-4 py-3.5">
                   <div className="flex items-center gap-3">
                     <div className="w-[32px] h-[32px] rounded-[10px] bg-[#34C759] text-white flex items-center justify-center shrink-0 shadow-2xs">
                       <IconSparkles size={18} strokeWidth={2.5} />
