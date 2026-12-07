@@ -1,9 +1,8 @@
-import React, { useState, useMemo } from 'react';
-import { Modal, IconButton } from '@/components/ui';
-import { IconX, IconSearch, IconUser, IconPlus, IconCheck } from '@tabler/icons-react';
+import { useState } from 'react';
+import { IconChevronRight, IconSearch, IconUser, IconX } from '@tabler/icons-react';
 import PrivateImage from '@/components/PrivateImage';
+import { IconButton, Modal } from '@/components/ui';
 
-// Assuming Recipient type is globally available or we duplicate its slim version
 interface Recipient {
   id: string;
   name: string;
@@ -13,108 +12,91 @@ interface Recipient {
   recurring_weekdays?: string | null;
 }
 
-interface Props {
+interface Props<T extends Recipient> {
   isOpen: boolean;
   onClose: () => void;
   date: Date;
-  allRecipients: Recipient[];
-  onSuccess: () => void;
-  onSelectRecipient: (r: Recipient) => void;
+  allRecipients: T[];
+  onSuccess?: () => void;
+  onSelectRecipient: (recipient: T) => void;
+  isScheduled: (recipient: T) => boolean;
 }
 
-export default function ScheduleAddModal({ isOpen, onClose, date, allRecipients, onSelectRecipient }: Props) {
+export default function ScheduleAddModal<T extends Recipient>({
+  isOpen, onClose, date, allRecipients, onSelectRecipient, isScheduled,
+}: Props<T>) {
   const [search, setSearch] = useState('');
-  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const query = search.trim().toLowerCase();
+  const filtered = isOpen ? allRecipients.filter(recipient => (
+    !isScheduled(recipient) && (
+      !query || recipient.name.toLowerCase().includes(query) || recipient.address?.toLowerCase().includes(query)
+    )
+  )) : [];
 
-  const ymd = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const title = '방문 일정 추가';
+  const dateLabel = `${date.getFullYear()}년 ${date.getMonth() + 1}월 ${date.getDate()}일`;
 
-  const getScheduledForDate = (r: Recipient) => {
-    if (r.notes && r.notes.includes(ymd)) return true;
-    if (r.recurring_weekdays) {
-      return r.recurring_weekdays.split(',').map(Number).includes(date.getDay());
-    }
-    return false;
-  };
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return allRecipients.filter(r => 
-      !getScheduledForDate(r) && 
-      (!q || r.name.toLowerCase().includes(q) || (r.address && r.address.toLowerCase().includes(q)))
-    );
-  }, [allRecipients, search, date]);
-
-  const handleAdd = (r: Recipient) => {
+  const selectRecipient = (recipient: T) => {
     onClose();
-    onSelectRecipient(r);
+    onSelectRecipient(recipient);
   };
 
   return (
-    <Modal open={isOpen} onClose={onClose}>
-      <div className="flex items-center justify-between p-6 border-b border-surface-border/60">
-        <div>
-          <h2 className="text-xl font-black text-foreground tracking-tight">방문 일정 추가</h2>
-          <p className="text-xs font-semibold text-foreground/50 mt-0.5">
-            {date.getFullYear()}년 {date.getMonth() + 1}월 {date.getDate()}일 방문할 어르신을 선택하세요
-          </p>
+    <Modal open={isOpen} onClose={onClose} title={title} description={`${dateLabel}에 방문할 어르신을 선택하세요.`}>
+      <div className="flex items-start justify-between gap-3 border-b border-surface-border/60 p-4 sm:p-6">
+        <div className="min-w-0">
+          <h2 className="text-xl font-black tracking-tight text-primary">{title}</h2>
+          <p className="mt-1 break-keep text-sm font-bold text-foreground/70">{dateLabel}에 방문할 어르신을 선택하세요.</p>
         </div>
-        <IconButton onClick={onClose} className="rounded-[18px] bg-foreground/[0.04] hover:bg-foreground/[0.08]" aria-label="닫기">
+        <IconButton onClick={onClose} aria-label="닫기" className="min-h-11 min-w-11 shrink-0 rounded-[18px] bg-foreground/[0.04] hover:bg-foreground/[0.08]">
           <IconX size={20} />
         </IconButton>
       </div>
-      
-      <div className="p-4 pb-2">
-        <div className="relative">
-          <IconSearch size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-foreground/40" />
-          <input 
-            type="text"
-            className="w-full pl-11 pr-4 py-3.5 bg-foreground/[0.03] dark:bg-white/[0.04] border border-surface-border/60 rounded-[20px] outline-none focus:ring-2 focus:ring-primary/30 transition-all text-foreground text-sm font-bold placeholder:text-foreground/35"
-            placeholder="어르신 성함 또는 주소 검색..." 
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-      </div>
 
-      <div className="px-4 pb-5 space-y-2.5">
+      <div className="space-y-3 p-4 sm:p-6">
+        <label className="relative block">
+          <span className="sr-only">어르신 성함 또는 주소 검색</span>
+          <IconSearch aria-hidden="true" size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-foreground/60" />
+          <input
+            type="search"
+            className="min-h-11 w-full rounded-[20px] border border-surface-border/60 bg-surface/90 py-3 pl-11 pr-4 text-base font-bold text-foreground shadow-xs placeholder:text-foreground/50 focus:outline-none focus:ring-2 focus:ring-primary/40"
+            placeholder="어르신 성함 또는 주소 검색"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+          />
+        </label>
+
         {filtered.length === 0 ? (
-          <div className="py-12 text-center text-foreground/45 text-sm font-bold flex flex-col items-center justify-center">
-            <div className="w-12 h-12 rounded-[18px] bg-foreground/[0.03] flex items-center justify-center mb-2 text-foreground/30">
-              <IconUser size={24} />
-            </div>
-            {search ? '검색된 어르신이 없습니다.' : '해당 날짜에 추가할 수 있는 어르신이 없습니다.'}
-          </div>
+          <p role="status" className="rounded-[18px] bg-surface-muted px-4 py-8 text-center text-sm font-bold text-foreground/70">
+            {query ? '검색된 어르신이 없습니다.' : '해당 날짜에 추가할 수 있는 어르신이 없습니다.'}
+          </p>
         ) : (
-          filtered.map(r => (
-            <div 
-              key={r.id} 
-              onClick={() => handleAdd(r)}
-              className="flex items-center justify-between p-3.5 rounded-[22px] bg-surface/90 hover:bg-foreground/[0.03] dark:hover:bg-white/[0.04] border border-surface-border/50 transition-all cursor-pointer active:scale-[0.98] shadow-2xs"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-12 h-12 rounded-[18px] bg-primary/5 flex items-center justify-center shrink-0 overflow-hidden border border-surface-border/40 shadow-2xs">
-                  {r.photo_url ? (
-                    <PrivateImage src={r.photo_url} alt="" loading="lazy" className="w-full h-full object-cover" fallback={<IconUser size={24} className="text-primary" />} />
-                  ) : (
-                    <IconUser size={24} className="text-primary" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <p className="font-black text-foreground text-[16px] tracking-tight truncate">{r.name} 어르신</p>
-                  <p className="text-xs text-foreground/50 font-semibold truncate leading-relaxed max-w-[200px]">{r.address}</p>
-                </div>
-              </div>
-              
-              <button 
-                type="button"
-                onClick={(e) => { e.stopPropagation(); handleAdd(r); }}
-                className="flex items-center justify-center w-10 h-10 rounded-full bg-primary text-primary-foreground hover:opacity-90 shadow-sm transition-all active:scale-90 shrink-0 ml-2"
-                aria-label="선택 및 시간 설정"
-              >
-                <IconPlus size={20} strokeWidth={2.5} />
-              </button>
-            </div>
-          ))
+          <ul className="space-y-2">
+            {filtered.map(recipient => (
+              <li key={recipient.id}>
+                <button
+                  type="button"
+                  onClick={() => selectRecipient(recipient)}
+                  className="flex min-h-11 w-full items-center gap-3 rounded-[18px] border border-surface-border/60 bg-surface p-3 text-left shadow-xs transition hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 active:scale-[0.98] active:border-primary/40 active:bg-primary/10"
+                >
+                  <span aria-hidden="true" className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-[14px] bg-primary/10 text-primary">
+                    <PrivateImage
+                      src={recipient.photo_url}
+                      alt=""
+                      loading="lazy"
+                      className="size-full object-cover"
+                      fallback={<IconUser size={22} />}
+                    />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block break-words text-base font-bold text-foreground">{recipient.name} 어르신</span>
+                    {recipient.address && <span className="mt-0.5 block break-words text-sm text-foreground/70">{recipient.address}</span>}
+                  </span>
+                  <IconChevronRight aria-hidden="true" size={20} className="shrink-0 text-primary" />
+                </button>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </Modal>

@@ -14,6 +14,8 @@ import RecipientModal from '@/components/RecipientModal';
 import RecipientPositionModal from '@/components/RecipientPositionModal';
 import ScheduleAddModal from '@/components/ScheduleAddModal';
 import ScheduleManageModal from '@/components/ScheduleManageModal';
+import ScheduleShareModal from '@/components/ScheduleShareModal';
+import { fetchSharedVisits, mutateSharedVisit, type SharedVisit, type SharedVisitAction } from '@/lib/scheduleSharing';
 import SettingsView from '@/components/SettingsView';
 import Tour from '@/components/Tour';
 import { Button, Chip, IconButton, Modal, NativeSelect, Spinner } from '@/components/ui';
@@ -31,11 +33,11 @@ import { addressMatchesRegion, getDistricts, getNeighborhoods, PROVINCES } from 
 import { supabase } from '@/lib/supabase';
 import { useCurrentLocation } from '@/lib/useCurrentLocation';
 import { useVisitDay, useVisitSessions } from '@/lib/useVisitSessions';
-import { localDateKey, sessionKey, transitionVisitSession, VISIT_STATUS_LABEL, type VisitSession, type VisitStatus } from '@/lib/visitSessions';
-import { parseVisitTime } from '@/lib/visitTime';
+import { fetchVisitSessions, localDateKey, saveVisitSchedule, sessionKey, transitionVisitSession, VISIT_STATUS_LABEL, type VisitSession, type VisitStatus } from '@/lib/visitSessions';
+import { composeNotesWithTime, parseVisitTime } from '@/lib/visitTime';
 import { logVitals, type VitalsInput } from '@/lib/vitalsLogs';
 import { Capacitor } from '@capacitor/core';
-import { IconActivity, IconArrowsSort, IconBellRinging, IconCalendarEvent, IconCar, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconCurrentLocation, IconDownload, IconEye, IconFileCheck, IconKey, IconLayoutGrid, IconList, IconListDetails, IconMapPin, IconMessageCircle, IconNavigation, IconPencil, IconPhone, IconPill, IconPlayerPlay, IconPlus, IconPrinter, IconRotate2, IconSearch, IconSettings, IconTrash, IconUser, IconUserPlus, IconUsers, IconX } from '@tabler/icons-react';
+import { IconActivity, IconBellRinging, IconCalendarEvent, IconCar, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, IconClock, IconCurrentLocation, IconDownload, IconEye, IconFileCheck, IconKey, IconLayoutGrid, IconList, IconListDetails, IconMapPin, IconMessageCircle, IconNavigation, IconPencil, IconPhone, IconPill, IconPlayerPlay, IconPlus, IconPrinter, IconRotate2, IconSearch, IconSettings, IconShare, IconTrash, IconUser, IconUserPlus, IconUsers, IconX } from '@tabler/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Container, Marker, NaverMap } from 'react-naver-maps';
@@ -162,9 +164,10 @@ function MainApp({ accountEmail, onSignOut }: { accountEmail?: string; onSignOut
 
   const [visitSaving, setVisitSaving] = useState(false);
   const [visitActionError, setVisitActionError] = useState('');
-  const [removedSchedule, setRemovedSchedule] = useState<{ recipient: Recipient; dateKey: string; version: number; status: VisitStatus; memo: string | null } | null>(null);
-  const [removingActiveVisit, setRemovingActiveVisit] = useState<{ recipient: Recipient; dateKey: string; version: number } | null>(null);
-  const [showRemovedSchedules, setShowRemovedSchedules] = useState(false);
+  const [scheduleNotice, setScheduleNotice] = useState('');
+  const [showScheduleCalendar, setShowScheduleCalendar] = useState(false);
+  const [scheduleShareMode, setScheduleShareMode] = useState<'send' | 'receive' | null>(null);
+  const [sharedEditor, setSharedEditor] = useState<SharedVisit | null>(null);
   const visitBusy = useRef(false);
   const visitRequestIds = useRef(new Map<string, string>());
 
@@ -192,7 +195,14 @@ function MainApp({ accountEmail, onSignOut }: { accountEmail?: string; onSignOut
     }
   }, [todayKey, scheduleDate, isDetailModalOpen, completingRecipient, isModalOpen]);
   const [isScheduleAddOpen, setIsScheduleAddOpen] = useState(false);
-  const [managingScheduleRecipient, setManagingScheduleRecipient] = useState<Recipient | null>(null);
+  const [scheduleEditor, setScheduleEditor] = useState<{
+    recipient: Recipient;
+    date: Date;
+    mode: 'add' | 'edit';
+    startTime: string;
+    endTime: string;
+    version: number;
+  } | null>(null);
 
   const [activeTab, setActiveTab] = useState<'map' | 'list' | 'route' | 'settings'>('map');
   useEffect(() => {
@@ -224,6 +234,7 @@ function MainApp({ accountEmail, onSignOut }: { accountEmail?: string; onSignOut
   const [mapLoaded, setMapLoaded] = useState(false);
   const [mapError, setMapError] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
+  const schedulePending = !dataLoaded || visitSaving || visits.loading || visits.loadedDate !== selectedDateKey || Boolean(visits.error);
   const [isSplashVisible, setIsSplashVisible] = useState(true);
 
   // 로딩 화면이 너무 빨리 사라지는 것을 방지 (최소 1.5초 유지)
@@ -532,7 +543,7 @@ function MainApp({ accountEmail, onSignOut }: { accountEmail?: string; onSignOut
       const scheduledToday = markers.filter((r) => getScheduledForDate(r, now) && (visits.sessions[sessionKey(r.id, ymd)]?.status || 'planned') === 'planned');
 
       for (const recipient of scheduledToday) {
-        const parsedTime = parseVisitTime(recipient.visit_time, recipient.notes);
+        const parsedTime = getVisitTimeForDate(recipient, ymd);
         if (!parsedTime.hasTime || !parsedTime.startTime) continue;
         const timePrefix = parsedTime.startTime;
 
@@ -1169,29 +1180,41 @@ useEffect(() => {
   }, []);
 
   const removeScheduleDate = async (r: Recipient, dateKey: string, version: number) => {
-    const before = getVisit(r, dateKey);
+    setScheduleNotice('');
     try {
-      const saved = await saveVisitTransition(r, dateKey, 'cancelled', undefined, '일정 목록에서 제거', version);
-      setRemovingActiveVisit(null);
-      setRemovedSchedule({ recipient: r, dateKey, version: saved.version, status: before.status, memo: before.memo });
-    } catch { /* The existing error banner explains the failure; keep the item. */ }
+      await saveVisitTransition(r, dateKey, 'cancelled', null, '선택 날짜 일정 삭제', version);
+      setScheduleNotice(r.name + ' 어르신의 일정을 삭제했습니다.');
+      setScheduleEditor(null);
+    } catch { /* The existing error banner explains the failure. */ }
   };
 
-  const handleRemoveFromSchedule = (r: Recipient, date: Date) => {
-    const dateKey = localDateKey(date);
-    const session = getVisit(r, dateKey);
-    if (session.status === 'in_progress') {
-      setRemovingActiveVisit({ recipient: r, dateKey, version: session.version });
-      return;
+  const changeSharedVisit = async (row: SharedVisit, action: SharedVisitAction, start?: string, end?: string) => {
+    const scope = captureAccountStorage();
+    if (!scope.isCurrent() || visitBusy.current || visits.sharedError) throw new Error('받은 일정을 다시 불러온 뒤 시도해 주세요.');
+    visitBusy.current = true;
+    setVisitSaving(true);
+    setVisitActionError('');
+    setScheduleNotice('');
+    try {
+      const saved = await mutateSharedVisit(row, action, start, end);
+      if (!scope.isCurrent()) return;
+      visits.applyShared(saved, action);
+      const notices: Record<SharedVisitAction, string> = {
+        start: '방문을 시작했습니다.', cancel: '방문을 취소했습니다.', complete: '방문을 완료했습니다.',
+        delete: '일정을 삭제했습니다.', time: '방문 시간을 저장했습니다.',
+      };
+      setScheduleNotice(row.name + ' 어르신 · ' + notices[action]);
+    } finally {
+      visitBusy.current = false;
+      if (scope.isCurrent()) {
+        setVisitSaving(false);
+        void visits.refresh();
+      }
     }
-    void removeScheduleDate(r, dateKey, session.version);
   };
 
-  const restoreScheduleDate = async (r: Recipient, dateKey: string, version: number, status: VisitStatus = 'planned', memo?: string | null) => {
-    try {
-      await saveVisitTransition(r, dateKey, status, memo, undefined, version);
-      setRemovedSchedule(null);
-    } catch { /* Keep the restore action available for retry. */ }
+  const runSharedVisitAction = (row: SharedVisit, action: SharedVisitAction) => {
+    void changeSharedVisit(row, action).catch(error => setVisitActionError(error.message));
   };
 
   const handleDelete = async (id: string) => {
@@ -1311,9 +1334,21 @@ useEffect(() => {
       started_at: started ? r.last_visit_started_at! : null, completed_at: null,
       memo: completed ? r.last_completed_memo || null : null, version: 0, updated_at: '' };
   };
+  const getVisitTimeForDate = (r: Recipient, dateKey = todayKey) => {
+    const visit = getVisit(r, dateKey);
+    if (!visit.has_schedule_time) return parseVisitTime(r.visit_time, r.notes);
+    const startTime = visit.scheduled_start?.slice(0, 5) ?? '';
+    const endTime = visit.scheduled_end?.slice(0, 5) ?? '';
+    return { startTime, endTime, hasTime: Boolean(startTime), formattedText: startTime ? (endTime ? startTime + ' ~ ' + endTime : startTime) : '시간 미정' };
+  };
+
   const projectVisitForDate = (r: Recipient, dateKey: string): Recipient => {
     const session = getVisit(r, dateKey);
-    return { ...r, last_completed_key: session.status === 'completed' ? dateKey : null,
+    const time = getVisitTimeForDate(r, dateKey);
+    return { ...r,
+      ...(session.has_schedule_time ? { visit_time: time.hasTime ? time.startTime + ':00' : '00:00:00',
+        notes: composeNotesWithTime(r.notes ?? '', time.startTime, time.endTime) } : {}),
+      last_completed_key: session.status === 'completed' ? dateKey : null,
       last_completed_memo: session.status === 'completed' ? session.memo : null };
   };
   const launchPrintRecipient = (r: Recipient, dateKey = detailDateKey) => {
@@ -1379,17 +1414,86 @@ useEffect(() => {
     } finally { visitBusy.current = false; setVisitSaving(false); }
   };
   const openScheduleManagement = (r: Recipient, dateKey = todayKey) => {
+    const date = new Date(dateKey + 'T12:00:00');
+    if (visits.loading || visits.error || (dateKey === selectedDateKey && visits.loadedDate !== selectedDateKey)) {
+      setVisitActionError('일정을 불러온 뒤 다시 시도해 주세요.');
+      return;
+    }
+    const scheduled = getScheduledForDate(r, date);
+    const time = scheduled ? getVisitTimeForDate(r, dateKey) : parseVisitTime(r.visit_time, r.notes);
     setVisitActionError('');
-    setScheduleDate(new Date(`${dateKey}T12:00:00`));
-    setManagingScheduleRecipient(r);
+    setScheduleNotice('');
+    setScheduleEditor({
+      recipient: r, date,
+      mode: scheduled ? 'edit' : 'add',
+      startTime: time.startTime, endTime: time.endTime,
+      version: getVisit(r, dateKey).version,
+    });
   };
+
+  const saveScheduleChanges = async (startTime: string, endTime: string) => {
+    const scope = captureAccountStorage();
+    const target = scheduleEditor;
+    if (!scope.isCurrent() || !target || schedulePending || visitBusy.current) {
+      throw new Error('일정을 다시 불러온 뒤 저장해 주세요.');
+    }
+    visitBusy.current = true;
+    setVisitSaving(true);
+    try {
+      const dateKey = localDateKey(target.date);
+      const saved = await saveVisitSchedule({ recipientId: target.recipient.id, dateKey, startTime: startTime || null, endTime: endTime || null, expectedVersion: target.version });
+      if (!scope.isCurrent()) return;
+      visits.apply(saved);
+      setScheduleEditor(null);
+      setScheduleNotice(target.mode === 'add' ? '방문 일정을 추가했습니다.' : '이 날짜의 방문 시간을 저장했습니다.');
+      void visits.refresh();
+    } catch (error) {
+      void visits.refresh();
+      throw error;
+    } finally {
+      visitBusy.current = false;
+      if (scope.isCurrent()) setVisitSaving(false);
+    }
+  };
+
+  const reloadScheduleEditor = async () => {
+    const scope = captureAccountStorage();
+    const target = scheduleEditor;
+    if (!scope.isCurrent() || !target) throw new Error('일정 편집 화면을 다시 열어 주세요.');
+    const dateKey = localDateKey(target.date);
+    const rows = await fetchVisitSessions([dateKey]);
+    if (!scope.isCurrent()) throw new Error('로그인 상태가 변경되었습니다.');
+    const latest = rows.find(row => row.recipient_id === target.recipient.id);
+    // Refreshing an edit must not silently turn a deleted visit into a new one.
+    if (target.mode === 'edit' && latest?.status === 'cancelled') {
+      throw new Error('이 날짜의 일정이 삭제되었습니다. 새로 추가하려면 일정 목록에서 다시 시작하세요.');
+    }
+    void visits.refresh();
+    setScheduleEditor(previous => previous === target ? { ...target, version: latest?.version ?? 0 } : previous);
+    const time = latest?.has_schedule_time
+      ? [latest.scheduled_start, latest.scheduled_end].filter(Boolean).join(' ~ ') || '시간 미정'
+      : parseVisitTime(target.recipient.visit_time, target.recipient.notes).formattedText;
+    return '현재 저장 시간: ' + time + '. 입력한 시간은 그대로 남아 있습니다.';
+  };
+
   const handleStartVisit = async (r: Recipient, dateKey = todayKey) => {
-    try { await saveVisitTransition(r, dateKey, 'in_progress'); }
+    try {
+      await saveVisitTransition(r, dateKey, 'in_progress');
+      setScheduleNotice(r.name + ' 어르신의 방문을 시작했습니다.');
+    }
     catch (error) { setVisitActionError(error instanceof Error ? error.message : '방문 시작을 저장하지 못했습니다.'); }
+  };
+  const handleCancelVisit = async (r: Recipient, dateKey: string, version: number) => {
+    setScheduleNotice('');
+    try {
+      await saveVisitTransition(r, dateKey, 'cancelled', null, '방문 취소', version);
+      setScheduleNotice(r.name + ' 어르신의 방문을 취소했습니다.');
+    } catch { /* The visit error is shown in the schedule. */ }
   };
   const visitPrimaryLabel = (r: Recipient, dateKey = todayKey) => {
     const status = getVisit(r, dateKey).status;
     if (status === 'missed' || status === 'cancelled' || dateKey > todayKey || (status === 'planned' && dateKey !== todayKey)) return '';
+    if (status === 'planned' && !getScheduledForDate(r, new Date(dateKey + 'T12:00:00'))) return '';
     if (status === 'completed') return '완료 메모';
     return status === 'planned' ? '방문 시작' : '방문 완료';
   };
@@ -1423,7 +1527,7 @@ useEffect(() => {
   const getScheduledForDate = (r: Recipient, date: Date) => {
     const ymd = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     if (visits.sessions[sessionKey(r.id, ymd)]) return visits.sessions[sessionKey(r.id, ymd)].status !== 'cancelled';
-    if (r.notes && r.notes.includes(ymd)) return true;
+    if (r.notes?.split(',').some(entry => entry.trim() === ymd)) return true;
     if (r.recurring_weekdays) {
       return r.recurring_weekdays.split(',').map(Number).includes(date.getDay());
     }
@@ -1440,7 +1544,7 @@ useEffect(() => {
         const day = new Date(); day.setDate(day.getDate() + offset);
         for (const row of markers) {
           if (!getScheduledForDate(row, day) || getVisit(row, localDateKey(day)).status !== 'planned') continue;
-          const time = parseVisitTime(row.visit_time, row.notes).startTime;
+          const time = getVisitTimeForDate(row, localDateKey(day)).startTime;
           if (!/^\d{2}:\d{2}$/.test(time)) continue;
           const [hours, minutes] = time.split(':').map(Number);
           const at = new Date(day); at.setHours(hours, minutes, 0, 0);
@@ -1534,13 +1638,13 @@ useEffect(() => {
     // 자동 최적화 기본 경로 계산
     let computedRoute: Recipient[] = [];
     const timed = todays
-      .filter((r) => parseVisitTime(r.visit_time, r.notes).hasTime)
+      .filter((r) => getVisitTimeForDate(r, selectedDateKey).hasTime)
       .sort((a, b) => {
-        const timeA = parseVisitTime(a.visit_time, a.notes).startTime;
-        const timeB = parseVisitTime(b.visit_time, b.notes).startTime;
+        const timeA = getVisitTimeForDate(a, selectedDateKey).startTime;
+        const timeB = getVisitTimeForDate(b, selectedDateKey).startTime;
         return timeA.localeCompare(timeB);
       });
-    const flexible = todays.filter((r) => !parseVisitTime(r.visit_time, r.notes).hasTime);
+    const flexible = todays.filter((r) => !getVisitTimeForDate(r, selectedDateKey).hasTime);
 
     if (flexible.length === 0) {
       computedRoute = timed;
@@ -1627,8 +1731,8 @@ useEffect(() => {
       const recipients = markers
         .filter((r) => getScheduledForDate(r, d))
         .sort((a, b) => {
-          const ta = parseVisitTime(a.visit_time, a.notes);
-          const tb = parseVisitTime(b.visit_time, b.notes);
+          const ta = getVisitTimeForDate(a, dateKey);
+          const tb = getVisitTimeForDate(b, dateKey);
           if (ta.hasTime && tb.hasTime) return ta.startTime.localeCompare(tb.startTime);
           if (ta.hasTime) return -1;
           if (tb.hasTime) return 1;
@@ -1638,6 +1742,32 @@ useEffect(() => {
     }
     return days;
   }, [markers, scheduleDate, visits.sessions]);
+
+  const receivedSchedule = visits.sharedVisits.filter(row => row.visit_date === selectedDateKey);
+  const cancelledSchedule = markers.filter(recipient => getVisit(recipient, selectedDateKey).show_cancelled);
+  const completedScheduleCount = scheduleRoute.filter(r => getVisit(r, selectedDateKey).status === 'completed').length
+    + receivedSchedule.filter(row => row.status === 'completed').length;
+  const totalScheduleCount = scheduleRoute.length + receivedSchedule.length + cancelledSchedule.length;
+  const nextVisitId = scheduleRoute.find(r => ['planned', 'in_progress'].includes(getVisit(r, selectedDateKey).status))?.id;
+  const shiftScheduleDate = (offset: number) => {
+    const date = new Date(scheduleDate ?? new Date());
+    date.setDate(date.getDate() + offset);
+    setScheduleNotice('');
+    setScheduleDate(date);
+  };
+  const renderScheduleCalendar = () => (
+    <MonthCalendar
+      collapsible={false}
+      selectedDate={scheduleDate}
+      onSelectDate={date => { setScheduleDate(date); setShowScheduleCalendar(false); setScheduleNotice(''); }}
+      onMonthChange={date => setCalendarMonth(localDateKey(date))}
+      getDaySummary={date => {
+        const rows = markers.filter(r => getScheduledForDate(r, date));
+        const shared = visits.sharedVisits.filter(row => row.visit_date === localDateKey(date));
+        return { count: rows.length + shared.length, names: [...rows.map(r => r.name), ...shared.map(row => row.name)], pending: visits.loading || visits.sharedError || Boolean(visits.error) || visits.loadedMonth !== localDateKey(date).slice(0, 7) };
+      }}
+    />
+  );
 
   const weekLabel = weekDays.length === 7
     ? `${weekDays[0].dateKey.slice(5).replace('-', '.')}~${weekDays[6].dateKey.slice(5).replace('-', '.')}`
@@ -1665,6 +1795,10 @@ useEffect(() => {
   const handleSyncToCalendar = async () => {
     const scope = captureAccountStorage();
     if (!scope.isCurrent()) return;
+    if (schedulePending) {
+      alert('선택한 날짜의 최신 일정을 불러온 뒤 동기화해 주세요.');
+      return;
+    }
     const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
     if (!Capacitor.isNativePlatform() && !clientId) {
       alert('Google Calendar 연동을 위한 클라이언트 ID 설정이 필요합니다. 관리자에게 문의해주세요.');
@@ -1677,11 +1811,6 @@ useEffect(() => {
     if (!syncDate) {
       syncDate = new Date();
       targetRoute = markers.filter(r => getScheduledForDate(r, syncDate as Date));
-    }
-
-    if (targetRoute.length === 0) {
-      alert(scheduleDate ? '선택한 날짜에 방문 예정인 어르신이 없어서 동기화할 서비스 일정이 없습니다.' : '오늘 방문 예정인 어르신이 없어서 동기화할 서비스 일정이 없습니다.');
-      return;
     }
 
     setIsSyncingCalendar(true);
@@ -1726,7 +1855,9 @@ useEffect(() => {
 
       // 이미 일정이 존재할 경우 사용자에게 알림을 띄우고 처리 방식을 결정합니다.
       if (existing.items && existing.items.length > 0) {
-        const wantsOverwrite = window.confirm('해당 날짜에 이미 동기화된 구글 캘린더 일정이 존재합니다.\n기존 일정을 삭제하고 최신 일정으로 덮어쓰시겠습니까?\n(취소를 누르면 중복으로 추가하지 않고 작업을 중단합니다.)');
+        const wantsOverwrite = window.confirm(targetRoute.length
+          ? '구글 캘린더에 동기화된 이 날짜의 케어루트 일정을 최신 일정으로 갱신할까요?'
+          : '이 날짜의 방문 일정이 없습니다. 구글 캘린더에 동기화된 이 날짜의 케어루트 일정을 삭제할까요?');
 
         if (!wantsOverwrite) {
           setIsSyncingCalendar(false);
@@ -1736,8 +1867,9 @@ useEffect(() => {
       }
 
       const retainedEventIds = new Set<string>();
-      for (const marker of targetRoute.filter(r => getVisit(r, localDateKey(syncDate as Date)).status !== 'cancelled')) {
-        const parsedTime = parseVisitTime(marker.visit_time, marker.notes);
+      for (const marker of targetRoute.filter(r => getVisit(r, ymd).status !== 'cancelled')) {
+        if (!scope.isCurrent()) throw new Error('로그인 계정이 변경되어 캘린더 동기화를 중단했습니다.');
+        const parsedTime = getVisitTimeForDate(marker, ymd);
         const hasTime = parsedTime.hasTime;
         const body: any = {
           summary: `${marker.name} 어르신 방문`,
@@ -1778,6 +1910,7 @@ useEffect(() => {
 
       // Remove obsolete events only after every replacement was saved successfully.
       for (const previous of existing.items || []) {
+        if (!scope.isCurrent()) throw new Error('로그인 계정이 변경되어 캘린더 동기화를 중단했습니다.');
         if (retainedEventIds.has(previous.id)) continue;
         const removed = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(previous.id)}`, { method: 'DELETE', headers: authHeaders });
         if (!removed.ok) throw new Error(`이전 일정 정리 실패 (${removed.status}). 새 일정은 저장되었습니다.`);
@@ -1823,8 +1956,8 @@ useEffect(() => {
       return getDistanceFromLatLonInKm(mapCenter.lat, mapCenter.lng, a.lat, a.lng)
         - getDistanceFromLatLonInKm(mapCenter.lat, mapCenter.lng, b.lat, b.lng);
     }
-    return (parseVisitTime(a.visit_time, a.notes).startTime || '99:99')
-      .localeCompare(parseVisitTime(b.visit_time, b.notes).startTime || '99:99');
+    return (getVisitTimeForDate(a).startTime || '99:99')
+      .localeCompare(getVisitTimeForDate(b).startTime || '99:99');
   }) : [];
 
   return (
@@ -2612,7 +2745,7 @@ useEffect(() => {
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-sm font-black bg-accent/15 text-accent border border-accent/20">
                                   <IconClock size={12} strokeWidth={2.5} />
                                   {(() => {
-                                    const parsed = parseVisitTime(marker.visit_time, marker.notes);
+                                    const parsed = getVisitTimeForDate(marker);
                                     return parsed.hasTime ? `${parsed.formattedText} 방문` : '시간 미정';
                                   })()}
                                 </span>
@@ -2733,7 +2866,7 @@ useEffect(() => {
                         </div>
                         <button type="button" aria-label={`${marker.name} 어르신 상세 보기`} onClick={(e) => { e.stopPropagation(); setSelectedRecipient(marker); setIsDetailModalOpen(true); }} className="text-left max-w-full text-[17px] font-black text-foreground tracking-tight min-h-11 whitespace-normal [overflow-wrap:anywhere]">{marker.name} 어르신</button>
                         <p className="text-sm font-bold text-accent mb-2 [overflow-wrap:anywhere]">
-                          {parseVisitTime(marker.visit_time, marker.notes).formattedText}
+                          {getVisitTimeForDate(marker).formattedText}
                         </p>
                         <p className="text-sm text-foreground/60 font-semibold [overflow-wrap:anywhere] mb-4 flex-1 leading-relaxed">
                           {marker.address}{marker.detail_address ? ` ${marker.detail_address}` : ''}
@@ -2769,7 +2902,7 @@ useEffect(() => {
                             )}
                           </div>
                           <p className="text-sm text-foreground/70 font-bold leading-relaxed [overflow-wrap:anywhere]">
-                            {parseVisitTime(marker.visit_time, marker.notes).formattedText} · {marker.address}{marker.detail_address ? ` ${marker.detail_address}` : ''}
+                            {getVisitTimeForDate(marker).formattedText} · {marker.address}{marker.detail_address ? ` ${marker.detail_address}` : ''}
                           </p>
                         </div>
                         <button
@@ -2799,291 +2932,125 @@ useEffect(() => {
         {/* 오늘의 경로: 오늘 방문 예정(날짜 지정 또는 반복 요일)인 곳만 모아
             최근접 삽입 휴리스틱으로 방문 순서를 매겨 보여준다. */}
         {activeTab === 'route' && (
-          <div className="app-scroll-view absolute inset-0 overflow-y-auto px-4 pt-16 pb-32 bg-background flex flex-col">
-            {(visits.error || (visitActionError && !completingRecipient)) && <div role="alert" className="mb-3 shrink-0 rounded-2xl border border-rose-500/40 bg-surface p-3 text-sm text-foreground">
-              <p className="break-words">{visits.error || visitActionError}</p>
-              <button type="button" className="mt-2 min-h-11 rounded-xl px-3 underline font-bold" onClick={() => { setVisitActionError(''); void visits.refresh(); }}>다시 불러오기</button>
-            </div>}
-            {removedSchedule && <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-surface-border bg-surface p-3 text-sm text-foreground">
-              <p className="min-w-0 flex-1 break-words">{removedSchedule.recipient.name} · {removedSchedule.dateKey} 일정을 제거했습니다.</p>
-              <Button variant="ghost" disabled={visitSaving || visits.loading || Boolean(visits.error)} onClick={() => void restoreScheduleDate(removedSchedule.recipient, removedSchedule.dateKey, removedSchedule.version, removedSchedule.status, removedSchedule.memo)} className="min-h-11">되돌리기</Button>
-              <IconButton aria-label="일정 제거 알림 닫기" onClick={() => setRemovedSchedule(null)}><IconX size={18} /></IconButton>
-            </div>}
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-              {scheduleDate && (
-                <div>
-                  <p className="text-xl font-black text-foreground tracking-tight">
-                    {scheduleDate.toDateString() === new Date().toDateString() ? '오늘의 ' : `${scheduleDate.getMonth() + 1}월 ${scheduleDate.getDate()}일 `}
-                    방문 일정
-                  </p>
-                  <p className="text-sm text-foreground/60 font-semibold">
-                    방문 일정 {scheduleRoute.length}건 · 제거한 일정 {markers.filter(r => visits.sessions[sessionKey(r.id, selectedDateKey)]?.status === 'cancelled').length}건
+          <div className="app-scroll-view absolute inset-0 overflow-y-auto px-3 pt-14 pb-32 sm:px-5 lg:px-8">
+            <div className="mx-auto max-w-6xl">
+              <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+                <div className="min-w-0">
+                  <h1 className="text-2xl font-black tracking-tight sm:text-3xl">방문 일정</h1>
+                  <p className="mt-1 text-sm font-medium text-foreground/75">
+                    {scheduleDate && new Intl.DateTimeFormat('ko-KR', { dateStyle: 'full' }).format(scheduleDate)}
                   </p>
                 </div>
-              )}
-
-              {scheduleDate && <Button onClick={() => setIsScheduleAddOpen(true)} startIcon={<IconPlus size={18} />} className="min-h-11 shrink-0 text-sm px-3">일정 추가</Button>}
-
-              {/* 순서 편집 및 최적화 리셋 버튼 */}
-              {scheduleDate && scheduleRoute.length > 1 && (
-                <div className="flex w-full flex-wrap items-center gap-1.5">
-                  {scheduleDateKey && customOrderMap[scheduleDateKey] && (
-                    <button
-                      type="button"
-                      onClick={resetToOptimizedOrder}
-                      className="flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-black bg-surface-muted text-foreground/80 hover:bg-surface-border transition-colors shadow-2xs active:scale-95 border border-surface-border/40"
-                      title="방문 시간과 직선거리 기준 추천 순서로 복구"
-                    >
-                      <IconRotate2 size={13} />
-                      추천 순서
-                    </button>
-                  )}
-                  <span className="flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-black bg-primary/10 text-primary border border-primary/20">
-                    <IconArrowsSort size={13} />
-                    순서 조정 가능
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* 폭염/한파 주의 수준 안내: 오늘 방문 예정 없는 어르신 안부를 챙기도록 유도 */}
-
-            {/* 그날/이번 주 방문 일정을 한 번에 인쇄/PDF로 출력 (현장 나가기 전 서류 준비용) */}
-            {scheduleDate && <Button variant="ghost" onClick={openSchedulePrintMenu} startIcon={<IconPrinter size={18} />} className="mb-3 min-h-11 self-start">출력</Button>}
-
-            {/* Quick Date Switcher & Progress Insight */}
-            <div className="bg-surface/85 supports-[backdrop-filter]:bg-surface/65 backdrop-blur-[36px] rounded-[22px] p-3 mb-3 border border-white/30 dark:border-white/10 shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  {[
-                    { label: '어제', offset: -1 },
-                    { label: '오늘', offset: 0 },
-                    { label: '내일', offset: 1 },
-                  ].map(btn => (
-                    <button
-                      key={btn.label}
-                      type="button"
-                      onClick={() => {
-                        const target = new Date();
-                        target.setDate(target.getDate() + btn.offset);
-                        setScheduleDate(target);
-                      }}
-                      className={`px-3 py-1.5 rounded-full text-[11px] font-black transition-all active:scale-95 ${
-                        scheduleDate && scheduleDate.toDateString() === new Date(Date.now() + btn.offset * 86400000).toDateString()
-                          ? 'bg-primary text-primary-foreground shadow-xs'
-                          : 'bg-foreground/[0.04] text-foreground/60 hover:text-foreground'
-                      }`}
-                    >
-                      {btn.label}
-                    </button>
-                  ))}
-                </div>
-
-                <span className="text-[12px] font-black text-foreground/75">
-                  {scheduleDate ? new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' }).format(scheduleDate) : ''}
-                </span>
+                <Button onClick={() => setIsScheduleAddOpen(true)} disabled={schedulePending} startIcon={<IconPlus size={18} />} className="min-h-11">일정 추가</Button>
               </div>
-
-              {/* Progress metric */}
-              {scheduleRoute.length > 0 && (() => {
-                const completedCount = scheduleRoute.filter(r => isCompletedForDate(r, scheduleDate as Date)).length;
-                const targetCount = scheduleRoute.filter(r => getVisit(r, selectedDateKey).status !== 'cancelled').length;
-                const percent = targetCount ? Math.round((completedCount / targetCount) * 100) : 0;
-                return (
-                  <div className="space-y-1 pt-1 border-t border-surface-border/30">
-                    <div className="flex flex-wrap gap-1 justify-between text-[11px] font-bold text-foreground/60">
-                      <span>방문 달성 현황</span>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-black">{targetCount ? `${completedCount} / ${targetCount}곳 완료 (${percent}%)` : '방문 대상 없음'} · 취소 제외</span>
-                    </div>
-                    <div className="w-full h-2 bg-foreground/[0.06] dark:bg-white/[0.06] rounded-full overflow-hidden">
-                      <div className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-500" style={{ width: `${percent}%` }} />
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Month Grid Calendar */}
-            <MonthCalendar
-              collapsible={false}
-              onMonthChange={(date) => setCalendarMonth(localDateKey(date))}
-              getDaySummary={(date) => { const rows = markers.filter(r => getScheduledForDate(r, date)); return { count: rows.length, names: rows.map(r => r.name), pending: visits.loading || Boolean(visits.error) || visits.loadedMonth !== localDateKey(date).slice(0, 7) }; }}
-              selectedDate={scheduleDate}
-              onSelectDate={setScheduleDate}
-              hasSchedule={(d) => markers.some(r => getScheduledForDate(r, d))}
-            />
-
-            {scheduleDate && (showRemovedSchedules || markers.some(r => visits.sessions[sessionKey(r.id, selectedDateKey)]?.status === 'cancelled')) && <section className="mb-3 rounded-2xl border border-surface-border bg-surface p-3 text-foreground">
-              <button type="button" aria-expanded={showRemovedSchedules} aria-controls="removed-schedules" onClick={() => setShowRemovedSchedules(value => !value)} className="min-h-11 w-full text-left text-sm font-bold">제거한 일정 {markers.filter(r => visits.sessions[sessionKey(r.id, selectedDateKey)]?.status === 'cancelled').length}건 {showRemovedSchedules ? '접기' : '보기'}</button>
-              {showRemovedSchedules && <div id="removed-schedules" className="space-y-2">
-                <p className="text-sm leading-relaxed text-foreground/60">선택한 날짜에서만 제거됩니다. 반복 요일과 방문 기록은 유지됩니다.</p>
-                {markers.filter(r => visits.sessions[sessionKey(r.id, selectedDateKey)]?.status === 'cancelled').map(r => <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-surface-border pt-2"><span className="min-w-0 flex-1 break-words text-sm font-bold">{r.name}</span><Button variant="ghost" disabled={visitSaving || visits.loading || Boolean(visits.error)} onClick={() => void restoreScheduleDate(r, selectedDateKey, getVisit(r, selectedDateKey).version)} className="min-h-11">일정 복원</Button></div>)}
-                {!markers.some(r => visits.sessions[sessionKey(r.id, selectedDateKey)]?.status === 'cancelled') && <p className="py-2 text-sm text-foreground/60">제거한 일정이 없습니다.</p>}
-              </div>}
-            </section>}
-
-            {scheduleDate && (
-              scheduleRoute.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-foreground/50 mt-12 pb-16 animate-fade-in-up text-center">
-                  <div className="w-20 h-20 bg-surface rounded-full flex items-center justify-center shadow-sm mb-4">
-                    <IconCalendarEvent size={32} className="text-slate-300" />
-                  </div>
-                  <p className="font-bold text-lg text-foreground/60 mb-1">일정이 없습니다.</p>
-                  <p className="text-sm text-foreground/40 mb-4">선택하신 날짜에 방문할 어르신을 추가해보세요.</p>
-                  <button
-                    type="button"
-                    onClick={() => setIsScheduleAddOpen(true)}
-                    className="px-5 py-2.5 bg-primary text-primary-foreground font-black text-sm rounded-full shadow-md active:scale-95 transition-all flex items-center gap-1.5"
-                  >
-                    <IconPlus size={18} strokeWidth={2.5} />
-                    일정에 어르신 추가
-                  </button>
+              <div className="mb-4 flex flex-wrap gap-2 border-b border-surface-border pb-4">
+                <Button variant="ghost" onClick={() => setScheduleShareMode('send')} disabled={schedulePending || !scheduleRoute.length} startIcon={<IconShare size={17} />} className="min-h-11 text-sm">일정 공유</Button>
+                <Button variant="ghost" onClick={() => setScheduleShareMode('receive')} startIcon={<IconKey size={17} />} className="min-h-11 text-sm">코드 입력</Button>
+                <Button variant="ghost" onClick={openSchedulePrintMenu} disabled={schedulePending || !weekDays.some(day => day.recipients.length)} startIcon={<IconPrinter size={17} />} className="min-h-11 text-sm">출력</Button>
+              </div>
+              {(visits.error || (visitActionError && !completingRecipient)) && (
+                <div role="alert" className="mb-4 rounded-2xl border border-rose-500/35 bg-surface p-3 text-sm">
+                  <p>{visits.error || visitActionError}</p>
+                  <Button variant="ghost" className="mt-2 min-h-11" onClick={() => { setVisitActionError(''); void visits.refresh(); }}>다시 불러오기</Button>
                 </div>
-              ) : (
-              <div className="relative pl-6 space-y-4 mt-4">
-                {/* Vertical Timeline Gradient Connector Line */}
-                <div className="absolute top-4 bottom-8 left-[11px] w-[3px] bg-gradient-to-b from-primary via-accent to-surface-border rounded-full" />
-
-                {scheduleRoute.map((marker, i) => {
-                  const completed = isCompletedForDate(marker, scheduleDate);
-                  const isNext = ['planned', 'in_progress'].includes(getVisit(marker, selectedDateKey).status) && scheduleRoute.slice(0, i).every(r => ['completed', 'missed', 'cancelled'].includes(getVisit(r, selectedDateKey).status));
-
-                  return (
-                    <motion.div
-                      key={marker.id}
-                      layout
-                      transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-                      whileTap={{ scale: 0.99 }}
-                      onClick={() => setSelectedRecipient(marker)}
-                      className="relative flex gap-3.5 items-start cursor-pointer transition-all"
-                    >
-                      {/* One UI Timeline Node Squircle */}
-                      <div className={`absolute -left-[25px] top-1.5 w-[26px] h-[26px] rounded-[10px] flex items-center justify-center z-10 transition-transform ${
-                        completed
-                          ? 'bg-surface-muted border-2 border-surface-border text-foreground/40'
-                          : isNext
-                            ? 'bg-primary border-2 border-white dark:border-white/20 text-primary-foreground shadow-lg shadow-primary/40 scale-110'
-                            : 'bg-surface border-2 border-surface-border text-foreground/70 shadow-xs'
-                      }`}>
-                        {completed ? <IconCheck size={14} strokeWidth={3} /> : <span className="text-[11px] font-black">{i + 1}</span>}
+              )}
+              {visits.sharedError && <div role="alert" className="mb-4 rounded-xl border border-surface-border bg-surface p-3 text-sm">
+                받은 일정을 불러오지 못했습니다.
+                <Button variant="ghost" className="ml-2 min-h-11" onClick={() => void visits.refresh()}>받은 일정 다시 불러오기</Button>
+              </div>}
+              {scheduleNotice && <p role="status" className="mb-4 rounded-xl border border-surface-border bg-surface p-3 text-sm">{scheduleNotice}</p>}
+              <div className="mb-4 flex flex-wrap items-center gap-2">
+                <IconButton aria-label="이전 날짜" className="min-h-11 min-w-11 border border-surface-border bg-surface" onClick={() => shiftScheduleDate(-1)}><IconChevronLeft size={19} /></IconButton>
+                <Button variant="ghost" className="min-h-11" onClick={() => setScheduleDate(new Date())}>오늘</Button>
+                <IconButton aria-label="다음 날짜" className="min-h-11 min-w-11 border border-surface-border bg-surface" onClick={() => shiftScheduleDate(1)}><IconChevronRight size={19} /></IconButton>
+                <button type="button" aria-expanded={showScheduleCalendar} aria-controls="schedule-calendar" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-surface-border bg-surface px-3 text-sm font-bold focus-visible:outline-2 focus-visible:outline-primary lg:hidden" onClick={() => setShowScheduleCalendar(value => !value)}>
+                  <IconCalendarEvent size={17} />{showScheduleCalendar ? '달력 접기' : '월간 달력'}
+                </button>
+              </div>
+              <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+                <div className="min-w-0 space-y-4">
+                  {(!dataLoaded || visits.loadedDate !== selectedDateKey) && !visits.error ? (
+                    <p role="status" className="rounded-2xl border border-surface-border bg-surface p-4 text-sm">방문 일정을 확인하고 있습니다.</p>
+                  ) : totalScheduleCount === 0 ? (
+                    <section className="rounded-2xl border border-surface-border bg-surface p-5">
+                      <h2 className="font-bold">{visits.error || visits.sharedError ? '일부 일정을 확인할 수 없습니다' : '예정된 방문이 없습니다'}</h2>
+                      {!visits.error && !visits.sharedError && <p className="mt-1 text-sm text-foreground/75">날짜를 바꾸거나 방문 일정을 추가하세요.</p>}
+                    </section>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-lg font-black">방문 목록</h2>
+                        <span className="text-sm font-semibold text-foreground/75">완료 {completedScheduleCount} / {totalScheduleCount}건</span>
                       </div>
-
-                      {/* One UI 9.0 Inset Card Content */}
-                      <div className={`flex-1 min-w-0 rounded-[30px] border ${isNext ? 'border-primary/60 shadow-[0_8px_25px_rgba(var(--primary),0.15)] ring-1 ring-primary/20' : 'border-white/30 dark:border-white/10 shadow-[0_6px_20px_rgba(0,0,0,0.04)]'} bg-surface/90 backdrop-blur-xl p-4.5 transition-all`}>
-                        <div className="flex gap-3.5 items-start">
-                          <div className="hidden min-[360px]:flex w-13 h-13 rounded-[20px] bg-primary/5 items-center justify-center shrink-0 overflow-hidden border border-surface-border/40 shadow-2xs">
-                            {marker.photo_url ? (
-                              <PrivateImage src={marker.photo_url} alt="" className="w-full h-full object-cover" />
-                            ) : (
-                              <IconUser size={26} className="text-primary" />
-                            )}
-                          </div>
-
-                          <div className="flex-1 min-w-0 pt-0.5">
-                            <div className="flex flex-wrap items-center gap-2 mb-1">
-                              <button type="button" aria-label={`${marker.name} 어르신 상세 보기`} onClick={(e) => { e.stopPropagation(); setSelectedRecipient(marker); setIsDetailModalOpen(true); }} className={`text-left w-full min-h-11 font-black text-[18px] text-foreground tracking-tight [overflow-wrap:anywhere] `} >{marker.name} 어르신</button>
-                              <span className="text-xs whitespace-nowrap font-bold text-foreground/65">{VISIT_STATUS_LABEL[getVisit(marker, selectedDateKey).status]}</span>
-                              {isNext && (
-                                <span className="whitespace-nowrap px-2.5 py-0.5 bg-accent text-accent-foreground text-[10px] font-black rounded-full animate-pulse shadow-xs">
-                                  다음 방문
-                                </span>
-                              )}
-
-                            </div>
-                            <div className="flex items-center gap-1.5 mb-1.5 text-xs font-black text-foreground/60">
-                              <IconClock size={14} className={isNext ? 'text-accent' : 'text-foreground/40'} />
-                              <span className={isNext ? 'text-accent font-black' : ''}>
-                                {parseVisitTime(marker.visit_time, marker.notes).formattedText}
-                              </span>
-                            </div>
-                            <p className="text-xs text-foreground/60 font-semibold truncate leading-relaxed">
-                              {marker.address}{marker.detail_address ? ` ${marker.detail_address}` : ''}
-                            </p>
-
-                            {/* 공동현관 비번 / 주차메모 배지 */}
-                            {(marker.door_passcode || marker.parking_memo) && (
-                              <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                                {marker.door_passcode && (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 font-black text-[11px] border border-amber-500/20 shadow-2xs">
-                                    <IconKey size={13} strokeWidth={2.5} />
-                                    <span>비번: {marker.door_passcode}</span>
-                                  </span>
-                                )}
-                                {marker.parking_memo && (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/10 text-sky-700 dark:text-sky-400 font-bold text-[11px] border border-sky-500/20">
-                                    <IconCar size={13} />
-                                    <span className="max-w-[130px] truncate">{marker.parking_memo}</span>
-                                  </span>
+                      <ol className="space-y-2.5">
+                        {scheduleRoute.map((recipient, index) => {
+                          const visit = getVisit(recipient, selectedDateKey);
+                          const time = getVisitTimeForDate(recipient, selectedDateKey);
+                          const label = visitPrimaryLabel(recipient, selectedDateKey);
+                          const isNext = selectedDateKey === todayKey && recipient.id === nextVisitId;
+                          return (
+                            <li key={recipient.id} className={'min-w-0 rounded-2xl border bg-surface p-3.5 sm:p-4 ' + (isNext ? 'border-primary' : 'border-surface-border')}>
+                              <div className="flex items-start gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-base font-black tabular-nums">{time.formattedText}</span>
+                                    <span className="rounded-lg bg-surface-muted px-2 py-1 text-xs font-bold">{VISIT_STATUS_LABEL[visit.status]}</span>
+                                    {isNext && <span className="rounded-lg bg-primary px-2 py-1 text-xs font-bold text-primary-foreground">다음 방문</span>}
+                                  </div>
+                                  <button type="button" className="min-h-11 break-words text-left text-lg font-black focus-visible:outline-2 focus-visible:outline-primary" onClick={() => { setSelectedRecipient(recipient); setIsDetailModalOpen(true); }}>{recipient.name} 어르신</button>
+                                  <p className="break-words text-sm text-foreground/75">{recipient.address} {recipient.detail_address}</p>
+                                </div>
+                                {scheduleRoute.length > 1 && (
+                                  <div className="flex shrink-0 flex-col gap-1">
+                                    <IconButton aria-label={recipient.name + ' 일정 위로 이동'} disabled={index === 0} className="min-h-11 min-w-11 bg-surface-muted" onClick={() => moveRouteItem(index, 'up')}><IconChevronUp size={17} /></IconButton>
+                                    <IconButton aria-label={recipient.name + ' 일정 아래로 이동'} disabled={index === scheduleRoute.length - 1} className="min-h-11 min-w-11 bg-surface-muted" onClick={() => moveRouteItem(index, 'down')}><IconChevronDown size={17} /></IconButton>
+                                  </div>
                                 )}
                               </div>
-                            )}
-                          </div>
-
-                          {/* 순서 조정 (위/아래 이동) 컨트롤 */}
-                          {scheduleRoute.length > 1 && (
-                            <div
-                              className="flex flex-col gap-1 items-center shrink-0 pl-1"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                disabled={i === 0}
-                                onClick={(e) => { e.stopPropagation(); moveRouteItem(i, 'up'); }}
-                                className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
-                                  i === 0
-                                    ? 'opacity-25 text-foreground/30 cursor-not-allowed'
-                                    : 'bg-surface-muted hover:bg-surface-border text-foreground/70 active:scale-90 border border-surface-border/40 shadow-2xs'
-                                }`}
-                                aria-label="순서 위로 이동"
-                                title="순서 위로 올리기"
-                              >
-                                <IconChevronUp size={16} strokeWidth={2.5} />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={i === scheduleRoute.length - 1}
-                                onClick={(e) => { e.stopPropagation(); moveRouteItem(i, 'down'); }}
-                                className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
-                                  i === scheduleRoute.length - 1
-                                    ? 'opacity-25 text-foreground/30 cursor-not-allowed'
-                                    : 'bg-surface-muted hover:bg-surface-border text-foreground/70 active:scale-90 border border-surface-border/40 shadow-2xs'
-                                }`}
-                                aria-label="순서 아래로 이동"
-                                title="순서 아래로 내리기"
-                              >
-                                <IconChevronDown size={16} strokeWidth={2.5} />
-                              </button>
+                              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-surface-border pt-3">
+                                {label && <Button disabled={schedulePending} onClick={() => toggleCompleted(recipient, selectedDateKey)} startIcon={visitActionIcon(recipient, selectedDateKey)} className="min-h-11 px-3 text-sm">{label}</Button>}
+                                {['planned', 'in_progress'].includes(visit.status) && <Button variant="ghost" onClick={() => handleDirections(recipient)} startIcon={<IconNavigation size={17} />} className="min-h-11 px-3 text-sm">길안내</Button>}
+                                <Button variant="ghost" disabled={schedulePending} onClick={() => openScheduleManagement(recipient, selectedDateKey)} className="min-h-11 px-3 text-sm">시간 수정</Button>
+                                {['planned', 'in_progress'].includes(visit.status) && <Button variant="ghost" disabled={schedulePending} onClick={() => void handleCancelVisit(recipient, selectedDateKey, visit.version)} className="min-h-11 px-3 text-sm">방문 취소</Button>}
+                                <Button variant="danger-ghost" disabled={schedulePending} onClick={() => void removeScheduleDate(recipient, selectedDateKey, visit.version)} className="min-h-11 px-3 text-sm">일정 삭제</Button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                        {cancelledSchedule.map(recipient => (
+                          <li key={recipient.id} className="min-w-0 rounded-2xl border border-surface-border bg-surface p-3.5 sm:p-4">
+                            <p className="text-sm font-bold text-foreground/75">방문 취소 · {getVisitTimeForDate(recipient, selectedDateKey).formattedText}</p>
+                            <h3 className="mt-1 break-words text-lg font-black">{recipient.name} 어르신</h3>
+                            <Button variant="danger-ghost" disabled={schedulePending} className="mt-2 min-h-11 px-3 text-sm" onClick={() => void removeScheduleDate(recipient, selectedDateKey, getVisit(recipient, selectedDateKey).version)}>일정 삭제</Button>
+                          </li>
+                        ))}
+                        {receivedSchedule.map(row => (
+                          <li key={row.id} className="min-w-0 rounded-2xl border border-surface-border bg-surface p-3.5 sm:p-4">
+                            <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                              <span className="text-base font-black tabular-nums">{[row.scheduled_start, row.scheduled_end].filter(Boolean).join(' ~ ') || '시간 미정'}</span>
+                              <span className="rounded-lg bg-surface-muted px-2 py-1">{VISIT_STATUS_LABEL[row.status]}</span>
+                              <span className="text-foreground/75">받은 일정</span>
+                            </p>
+                            <h3 className="mt-2 break-words text-lg font-black">{row.name} 어르신</h3>
+                            <div className="mt-3 flex flex-wrap gap-2 border-t border-surface-border pt-3">
+                              {row.status === 'planned' && row.visit_date === todayKey && <Button disabled={schedulePending || visits.sharedError} className="min-h-11" onClick={() => runSharedVisitAction(row, 'start')}>방문 시작</Button>}
+                              {row.status === 'in_progress' && row.visit_date <= todayKey && <Button disabled={schedulePending || visits.sharedError} className="min-h-11" onClick={() => runSharedVisitAction(row, 'complete')}>방문 완료</Button>}
+                              {row.status !== 'cancelled' && <Button variant="ghost" disabled={schedulePending || visits.sharedError} className="min-h-11 px-3" onClick={() => setSharedEditor(row)}>시간 수정</Button>}
+                              {['planned', 'in_progress'].includes(row.status) && <Button variant="ghost" disabled={schedulePending || visits.sharedError} className="min-h-11 px-3" onClick={() => runSharedVisitAction(row, 'cancel')}>방문 취소</Button>}
+                              <Button variant="danger-ghost" disabled={schedulePending || visits.sharedError} className="min-h-11 px-3" onClick={() => runSharedVisitAction(row, 'delete')}>일정 삭제</Button>
                             </div>
-                          )}
-                        </div>
-
-                        <div className="mt-4 space-y-3 border-t border-surface-border pt-3" onClick={(e) => e.stopPropagation()}>
-                          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
-{Boolean(visitPrimaryLabel(marker, selectedDateKey)) && (<Button
-                              onClick={() => toggleCompleted(marker, selectedDateKey)}
-                              disabled={visitSaving || visits.loading || Boolean(visits.error)}
-                              startIcon={visitActionIcon(marker, selectedDateKey)}
-                              className={`min-h-11 whitespace-normal text-sm px-3 ${getVisit(marker, selectedDateKey).status === 'missed' ? 'min-[360px]:col-span-2' : ''}`}
-                              variant={completed ? 'plain' : 'primary'}
-                            >
-                              <span aria-label={`${marker.name} ${visitPrimaryLabel(marker, selectedDateKey)}`}>{visitPrimaryLabel(marker, selectedDateKey)}</span>
-                            </Button>)}
-                            {['planned', 'in_progress'].includes(getVisit(marker, selectedDateKey).status) && <Button variant="ghost" onClick={() => handleDirections(marker)} startIcon={<IconNavigation size={18} />} className="min-h-11 whitespace-normal text-sm px-3">길안내</Button>}
-
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            <Button variant="ghost" onClick={() => openPrintRecipient(marker, selectedDateKey)} startIcon={<IconPrinter size={16} />} className="min-h-11 flex-1 whitespace-normal text-sm px-3">출력</Button>
-                            <Button variant="ghost" onClick={() => openScheduleManagement(marker, selectedDateKey)} startIcon={<IconPencil size={16} />} className="min-h-11 flex-1 whitespace-normal text-sm px-3">일정 수정</Button>
-                            {getVisit(marker, selectedDateKey).status !== 'cancelled' && <Button variant="danger-ghost" onClick={() => handleRemoveFromSchedule(marker, scheduleDate)} disabled={visitSaving || visits.loading || Boolean(visits.error)} startIcon={<IconTrash size={16} />} className="min-h-11 flex-1 whitespace-normal text-sm px-3"><span aria-label={`${marker.name} 일정 제거`}>일정 제거</span></Button>}
-                          </div>
-                        </div>
-                      </div>
-                    </motion.div>
-                  );
-                })}
+                          </li>
+                        ))}
+                      </ol>
+                      {customOrderMap[selectedDateKey]?.length > 0 && <Button variant="ghost" className="min-h-11" onClick={resetToOptimizedOrder}>기본 방문 순서로 변경</Button>}
+                    </>
+                  )}
+                </div>
+                <aside id="schedule-calendar" aria-label="월간 달력" className={'order-first lg:order-last ' + (showScheduleCalendar ? 'block' : 'hidden lg:block')}>
+                  {renderScheduleCalendar()}
+                </aside>
               </div>
-            ))}
-
+            </div>
           </div>
         )}
       </div>
@@ -3260,7 +3227,7 @@ useEffect(() => {
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 bg-primary/10 text-primary font-black text-[10px] rounded-full">
-                      {parseVisitTime(selectedRecipient.visit_time, selectedRecipient.notes).formattedText}
+                      {getVisitTimeForDate(selectedRecipient, detailDateKey).formattedText}
                     </span>
                   )}
                   {getVisit(selectedRecipient, detailDateKey).status === 'planned' && detailDateKey === todayKey && (
@@ -3473,7 +3440,7 @@ useEffect(() => {
                   <div className="mt-2">
                     <Chip icon={<IconClock size={13} strokeWidth={2.5} className="text-accent" />} className="bg-accent/15 text-accent border border-accent/20 font-black">
                       {(() => {
-                        const parsed = parseVisitTime(selectedRecipient.visit_time, selectedRecipient.notes);
+                        const parsed = getVisitTimeForDate(selectedRecipient, detailDateKey);
                         return parsed.hasTime ? `${parsed.formattedText} 방문` : '서비스 시간 미정';
                       })()}
                     </Chip>
@@ -3753,41 +3720,77 @@ useEffect(() => {
         />
       )}
 
-            {isScheduleAddOpen && (
+      {isScheduleAddOpen && scheduleDate && (
         <ScheduleAddModal
-          isOpen={isScheduleAddOpen}
+          isOpen
           onClose={() => setIsScheduleAddOpen(false)}
-          date={scheduleDate as Date}
+          date={scheduleDate}
           allRecipients={markers}
-          onSuccess={() => {
-            fetchMarkers();
-            setIsScheduleAddOpen(false);
+          isScheduled={recipient => getScheduledForDate(recipient, scheduleDate)}
+          onSelectRecipient={recipient => openScheduleManagement(recipient, selectedDateKey)}
+        />
+      )}
+      {scheduleEditor && (
+        <ScheduleManageModal
+          key={scheduleEditor.recipient.id + localDateKey(scheduleEditor.date)}
+          isOpen
+          onClose={() => setScheduleEditor(null)}
+          recipient={scheduleEditor.recipient}
+          currentDate={scheduleEditor.date}
+          mode={scheduleEditor.mode}
+          initialStart={scheduleEditor.startTime}
+          initialEnd={scheduleEditor.endTime}
+          removeDisabled={schedulePending}
+          onRemove={scheduleEditor.mode === 'edit' ? () => {
+            const target = scheduleEditor;
+            setScheduleEditor(null);
+            void removeScheduleDate(target.recipient, localDateKey(target.date), target.version);
+          } : undefined}
+          onSave={saveScheduleChanges}
+          onReload={reloadScheduleEditor}
+        />
+      )}
+      {sharedEditor && (
+        <ScheduleManageModal
+          key={sharedEditor.id}
+          isOpen
+          recipient={sharedEditor}
+          currentDate={new Date(sharedEditor.visit_date + 'T12:00:00')}
+          mode="edit"
+          initialStart={sharedEditor.scheduled_start ?? ''}
+          initialEnd={sharedEditor.scheduled_end ?? ''}
+          onClose={() => setSharedEditor(null)}
+          onSave={async (start, end) => {
+            await changeSharedVisit(sharedEditor, 'time', start, end);
+            setSharedEditor(null);
           }}
-          onSelectRecipient={(r: any) => {
-            setManagingScheduleRecipient(r);
+          onReload={async () => {
+            const scope = captureAccountStorage();
+            const rows = await fetchSharedVisits([sharedEditor.visit_date]);
+            const newest = rows.find(row => row.id === sharedEditor.id);
+            if (!scope.isCurrent() || !newest || newest.status === 'cancelled') throw new Error('변경할 수 없는 일정입니다. 목록을 다시 확인해 주세요.');
+            setSharedEditor(newest);
+            return '현재 저장 시간 · ' + ([newest.scheduled_start, newest.scheduled_end].filter(Boolean).join(' ~ ') || '시간 미정');
           }}
         />
       )}
-      <Modal open={Boolean(removingActiveVisit)} onClose={() => { if (!visitSaving) setRemovingActiveVisit(null); }}>
-        <div className="space-y-4 p-5 text-foreground">
-          <h2 className="text-xl font-bold">진행 중인 방문을 제거할까요?</h2>
-          <p className="text-sm leading-relaxed">{removingActiveVisit?.recipient.name} 어르신의 방문을 취소하고 {removingActiveVisit?.dateKey} 일정에서 제거합니다. 다른 날짜와 방문 이력은 유지됩니다.</p>
-          <div className="flex flex-wrap gap-2"><Button variant="ghost" disabled={visitSaving} onClick={() => setRemovingActiveVisit(null)}>계속 방문</Button><Button variant="danger-ghost" loading={visitSaving} onClick={() => { if (removingActiveVisit) void removeScheduleDate(removingActiveVisit.recipient, removingActiveVisit.dateKey, removingActiveVisit.version); }}>이번 일정 제거</Button></div>
-          {visitActionError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{visitActionError}</p>}
-        </div>
-      </Modal>
-      <ScheduleManageModal
-        isOpen={Boolean(managingScheduleRecipient)}
-        onClose={() => setManagingScheduleRecipient(null)}
-        recipient={managingScheduleRecipient}
-        removeDisabled={visitSaving || visits.loading || Boolean(visits.error)}
-        onRemove={() => { const target = managingScheduleRecipient; setManagingScheduleRecipient(null); if (target) handleRemoveFromSchedule(target, scheduleDate || new Date()); }}
-        currentDate={scheduleDate || new Date()}
-        onSuccess={() => {
-          fetchMarkers();
-          setManagingScheduleRecipient(null);
-        }}
-      />
+      {scheduleShareMode && (
+        <ScheduleShareModal
+          mode={scheduleShareMode}
+          dateKey={selectedDateKey}
+          rows={scheduleRoute.map(recipient => {
+            const time = getVisitTimeForDate(recipient, selectedDateKey);
+            return { recipientId: recipient.id, startTime: time.startTime, endTime: time.endTime > time.startTime ? time.endTime : '' };
+          })}
+          onImported={(dateKey, count) => {
+            setScheduleDate(new Date(dateKey + 'T12:00:00'));
+            setShowScheduleCalendar(false);
+            setScheduleNotice('받은 방문 일정 ' + count + '건을 추가했습니다.');
+            void visits.refresh();
+          }}
+          onClose={() => setScheduleShareMode(null)}
+        />
+      )}
 
       {positionRecipient && (
         <RecipientPositionModal

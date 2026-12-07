@@ -59,6 +59,7 @@ Deno.serve(async (req) => {
   const recipients: any[] = [];
   const planned = new Set<string>();
   const inactive = new Set<string>();
+  const datedStart = new Map<string, string | null>();
   try {
     for (let offset = 0; ; offset += 500) {
       const recRes = await fetch(
@@ -73,7 +74,7 @@ Deno.serve(async (req) => {
     }
     for (let offset = 0; ; offset += 500) {
       const stateRes = await fetch(
-        `${SUPABASE_URL}/rest/v1/visit_sessions?select=recipient_id,status&visit_date=eq.${ymd}&order=id&offset=${offset}&limit=500`,
+        `${SUPABASE_URL}/rest/v1/visit_sessions?select=recipient_id,status,has_schedule_time,scheduled_start&visit_date=eq.${ymd}&order=id&offset=${offset}&limit=500`,
         { headers: restHeaders },
       );
       if (!stateRes.ok) throw new Error("Visit state fetch failed");
@@ -86,6 +87,13 @@ Deno.serve(async (req) => {
         }
         if (row.recipient_id) {
           (row.status === "planned" ? planned : inactive).add(row.recipient_id);
+          if (row.has_schedule_time === true) {
+            if (row.scheduled_start !== null && (typeof row.scheduled_start !== 'string' ||
+                !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(row.scheduled_start))) {
+              throw new Error('Invalid dated visit time');
+            }
+            datedStart.set(row.recipient_id, row.scheduled_start);
+          }
         }
       }
       if (states.length < 500) break;
@@ -98,11 +106,14 @@ Deno.serve(async (req) => {
     r.notes?.split(",").map((value: string) => value.trim()).includes(ymd) ||
     (r.recurring_weekdays && r.recurring_weekdays.split(",").map(Number).includes(weekday));
 
+  const startForToday = (r: any) => {
+    if (datedStart.has(r.id)) return datedStart.get(r.id);
+    const legacyTag = r.notes?.match(/TIME:(\d{2}:\d{2})/);
+    return legacyTag?.[1] ?? (r.visit_time && r.visit_time !== '00:00:00' ? r.visit_time.slice(0, 5) : null);
+  };
   const due = recipients.filter((r: any) =>
     isScheduledToday(r) && !inactive.has(r.id) &&
-    r.visit_time &&
-    r.visit_time !== "00:00:00" &&
-    r.visit_time.substring(0, 5) === hm &&
+    startForToday(r) === hm &&
     r.last_notified_key !== notifiedKey
   );
 

@@ -9,6 +9,10 @@ export interface VisitSession {
   started_at: string | null;
   completed_at: string | null;
   memo: string | null;
+  scheduled_start?: string | null;
+  scheduled_end?: string | null;
+  has_schedule_time?: boolean;
+  show_cancelled?: boolean;
   version: number;
   updated_at: string;
 }
@@ -66,6 +70,40 @@ export async function transitionVisitSession(params: {
   const session = Array.isArray(data) ? data[0] : data;
   if (!session?.id || session.recipient_id !== params.recipientId || session.visit_date !== params.dateKey || session.status !== params.status || !Number.isInteger(session.version)) {
     throw new Error('방문 기록 저장 결과를 확인하지 못했습니다. 기록을 다시 불러와 주세요.');
+  }
+  // Older request replays reconstruct the row from a snapshot without the schedule fields.
+  return { ...session, has_schedule_time: session.has_schedule_time ?? false };
+}
+
+export class VisitScheduleConflictError extends Error {}
+
+export async function saveVisitSchedule({
+  recipientId, dateKey, startTime, endTime, expectedVersion,
+}: {
+  recipientId: string;
+  dateKey: string;
+  startTime: string | null;
+  endTime: string | null;
+  expectedVersion: number;
+}): Promise<VisitSession> {
+  const { data, error } = await supabase.rpc('save_visit_schedule', {
+    p_recipient_id: recipientId,
+    p_visit_date: dateKey,
+    p_start_time: startTime,
+    p_end_time: endTime,
+    p_expected_version: expectedVersion,
+  });
+  if (error) {
+    if (error.code === '40001') throw new VisitScheduleConflictError('다른 기기에서 이 일정이 변경되었습니다. 최신 일정을 확인한 뒤 다시 저장하세요.');
+    if (error.code === '42501') throw new Error('이 어르신의 일정을 수정할 권한이 없습니다. 로그인 상태와 어르신 목록을 확인해 주세요.');
+    if (error.code === '23514') throw new Error('시간은 HH:mm 형식으로 입력하고, 종료 시간은 시작 시간보다 늦게 지정해 주세요.');
+    throw new Error('방문 일정을 저장하지 못했습니다. 입력 내용은 유지됩니다. 다시 시도해 주세요.');
+  }
+  const session = Array.isArray(data) ? data[0] : data;
+  if (!session?.id || session.recipient_id !== recipientId || session.visit_date !== dateKey
+    || session.has_schedule_time !== true || session.scheduled_start !== startTime
+    || session.scheduled_end !== endTime || !Number.isInteger(session.version)) {
+    throw new Error('방문 일정 저장 결과를 확인하지 못했습니다. 일정을 다시 불러와 주세요.');
   }
   return session;
 }
