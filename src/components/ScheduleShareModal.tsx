@@ -130,7 +130,9 @@ function SendSchedule({ dateKey, rows, onPending }: Pick<Props, 'dateKey' | 'row
   const candidates = [...new Map(rows.map(row => [row.recipientId, row])).values()];
   const ids = JSON.stringify(candidates.map(row => row.recipientId));
   const names = nameResult?.ids === ids ? nameResult.names : undefined;
-  const selectedRows = candidates.filter(row => selected.has(row.recipientId) && Boolean(names?.get(row.recipientId)) && isScheduleShareTimeRange(row));
+  const shareableRows = candidates.filter(row => Boolean(names?.get(row.recipientId)) && isScheduleShareTimeRange(row));
+  const selectedRows = shareableRows.filter(row => selected.has(row.recipientId));
+  const selectionLimit = Math.min(shareableRows.length, MAX_SCHEDULE_SHARE_ROWS);
 
   useEffect(() => {
     const recipientIds: string[] = JSON.parse(ids);
@@ -148,6 +150,18 @@ function SendSchedule({ dateKey, rows, onPending }: Pick<Props, 'dateKey' | 'row
       const next = new Set(previous);
       if (checked) next.add(id);
       else next.delete(id);
+      return next;
+    });
+  }
+
+  function selectAll() {
+    setSelected(previous => {
+      const available = shareableRows.map(row => row.recipientId);
+      const next = new Set(available.filter(id => previous.has(id)));
+      for (const id of available) {
+        if (next.size >= MAX_SCHEDULE_SHARE_ROWS) break;
+        next.add(id);
+      }
       return next;
     });
   }
@@ -184,6 +198,18 @@ function SendSchedule({ dateKey, rows, onPending }: Pick<Props, 'dateKey' | 'row
       <p className="text-sm font-semibold text-foreground/80"><time dateTime={dateKey}>{dateKey}</time></p>
       <fieldset disabled={isCreating}>
         <legend className="mb-2 text-sm font-bold text-foreground">공유할 방문 일정 선택</legend>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <p role="status" className="text-sm font-semibold text-foreground/75">
+            {selectedRows.length}건 선택 · 공유 가능 {shareableRows.length}건
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="ghost" className="min-h-11 px-3 text-sm" onClick={selectAll} disabled={isCreating || selectedRows.length >= selectionLimit}>전체 선택</Button>
+            <Button variant="ghost" className="min-h-11 px-3 text-sm" onClick={() => setSelected(new Set())} disabled={isCreating || selected.size === 0}>전체 해제</Button>
+          </div>
+        </div>
+        {shareableRows.length > MAX_SCHEDULE_SHARE_ROWS && (
+          <p className="mb-2 text-sm text-foreground/75">한 번에 최대 {MAX_SCHEDULE_SHARE_ROWS}건을 공유할 수 있습니다.</p>
+        )}
         <ul className={`${card} divide-y divide-surface-border`}>
           {candidates.map(row => {
             const name = names.get(row.recipientId);
@@ -216,9 +242,6 @@ function SendSchedule({ dateKey, rows, onPending }: Pick<Props, 'dateKey' | 'row
           })}
         </ul>
       </fieldset>
-      {selectedRows.length >= MAX_SCHEDULE_SHARE_ROWS && (
-        <p className="text-sm text-foreground/70">한 번에 최대 {MAX_SCHEDULE_SHARE_ROWS}건을 공유할 수 있습니다.</p>
-      )}
       {error && <p role="alert" className={errorText}>{error}</p>}
       <Button type="submit" className="min-h-11" fullWidth loading={isCreating} disabled={selectedRows.length === 0}>
         {selectedRows.length ? `공유 코드 만들기 (${selectedRows.length}건)` : '공유 코드 만들기'}
