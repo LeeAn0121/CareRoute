@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { IconX } from '@tabler/icons-react';
+import * as Checkbox from '@radix-ui/react-checkbox';
+import { IconCheck, IconX } from '@tabler/icons-react';
 import { Button, IconButton, Modal } from '@/components/ui';
 import {
   cancelScheduleShare,
@@ -119,6 +120,7 @@ function ActiveCode({
 }
 
 function SendSchedule({ dateKey, rows, onPending }: Pick<Props, 'dateKey' | 'rows'> & PendingProps) {
+  const optionId = useId();
   const [nameResult, setNameResult] = useState<{ ids: string; names: Map<string, string> | null }>();
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [share, setShare] = useState<Awaited<ReturnType<typeof createScheduleShare>> | null>(null);
@@ -128,7 +130,7 @@ function SendSchedule({ dateKey, rows, onPending }: Pick<Props, 'dateKey' | 'row
   const candidates = [...new Map(rows.map(row => [row.recipientId, row])).values()];
   const ids = JSON.stringify(candidates.map(row => row.recipientId));
   const names = nameResult?.ids === ids ? nameResult.names : undefined;
-  const selectedRows = candidates.filter(row => selected.has(row.recipientId) && names?.has(row.recipientId) && isScheduleShareTimeRange(row));
+  const selectedRows = candidates.filter(row => selected.has(row.recipientId) && Boolean(names?.get(row.recipientId)) && isScheduleShareTimeRange(row));
 
   useEffect(() => {
     const recipientIds: string[] = JSON.parse(ids);
@@ -187,21 +189,28 @@ function SendSchedule({ dateKey, rows, onPending }: Pick<Props, 'dateKey' | 'row
             const name = names.get(row.recipientId);
             const valid = isScheduleShareTimeRange(row);
             const checked = Boolean(name && valid && selected.has(row.recipientId));
+            const disabled = isCreating || !name || !valid || (!checked && selectedRows.length >= MAX_SCHEDULE_SHARE_ROWS);
             return (
               <li key={row.recipientId}>
-                <label className="flex min-h-11 items-center gap-3 px-3 py-2 text-sm has-[:disabled]:opacity-60">
-                  <input
-                    type="checkbox"
-                    className="h-5 w-5 shrink-0 accent-primary"
+                <div className="relative">
+                  <Checkbox.Root
+                    id={optionId + row.recipientId}
+                    aria-labelledby={optionId + row.recipientId + '-name'}
+                    aria-describedby={optionId + row.recipientId + '-time'}
+                    className="absolute left-3 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-md border border-foreground/40 bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50 data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
                     checked={checked}
-                    disabled={!name || !valid || (!checked && selectedRows.length >= MAX_SCHEDULE_SHARE_ROWS)}
-                    onChange={event => toggle(row.recipientId, event.target.checked)}
-                  />
-                  <span className="min-w-0 break-words">
-                    <span className="block font-bold text-foreground">{name || '확인할 수 없는 일정'}</span>
-                    <span className="block text-foreground/70">{valid ? formatTime(row.startTime, row.endTime) : '방문 시간을 확인해 주세요.'}</span>
-                  </span>
-                </label>
+                    disabled={disabled}
+                    onCheckedChange={value => toggle(row.recipientId, value === true)}
+                  >
+                    <Checkbox.Indicator><IconCheck size={17} aria-hidden="true" /></Checkbox.Indicator>
+                  </Checkbox.Root>
+                  <label htmlFor={optionId + row.recipientId} className={`flex min-h-12 items-center rounded-xl py-2 pr-3 pl-12 text-sm ${disabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:bg-primary/5'}`}>
+                    <span className="min-w-0 break-words">
+                      <span id={optionId + row.recipientId + '-name'} className="block font-bold text-foreground">{name || '확인할 수 없는 일정'}</span>
+                      <span id={optionId + row.recipientId + '-time'} className="block text-foreground/70">{valid ? formatTime(row.startTime, row.endTime) : '방문 시간을 확인해 주세요.'}</span>
+                    </span>
+                  </label>
+                </div>
               </li>
             );
           })}

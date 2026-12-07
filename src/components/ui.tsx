@@ -1,6 +1,8 @@
 'use client';
 
 import { ReactNode, useRef } from 'react';
+import * as Select from '@radix-ui/react-select';
+import { IconCheck, IconChevronDown, IconChevronUp } from '@tabler/icons-react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AnimatePresence, motion } from 'motion/react';
 
@@ -60,9 +62,10 @@ export function Button({
       type={type}
       onClick={onClick}
       disabled={disabled || loading}
+      aria-busy={loading || undefined}
       whileTap={{ scale: 0.96 }}
       transition={{ type: 'spring', damping: 25, stiffness: 400 }}
-      className={`inline-flex items-center justify-center gap-2 rounded-[20px] px-4 py-3 text-[15px] font-black transition-all disabled:opacity-40 disabled:pointer-events-none ${buttonVariants[variant]} ${fullWidth ? 'w-full' : ''} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 rounded-[20px] px-4 py-3 text-[15px] font-black transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-40 disabled:pointer-events-none ${buttonVariants[variant]} ${fullWidth ? 'w-full' : ''} ${className}`}
     >
       {loading ? <Spinner size={18} /> : startIcon}
       {children}
@@ -93,7 +96,7 @@ export function IconButton({
       aria-label={ariaLabel}
       whileTap={{ scale: 0.92 }}
       transition={{ type: 'spring', damping: 25, stiffness: 400 }}
-      className={`inline-flex items-center justify-center rounded-[20px] p-2.5 transition-colors disabled:opacity-40 disabled:pointer-events-none ${className}`}
+      className={`inline-flex items-center justify-center rounded-[20px] p-2.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-40 disabled:pointer-events-none ${className}`}
     >
       {children}
     </motion.button>
@@ -198,31 +201,44 @@ export function TextField({
   );
 }
 
-export function NativeSelect({
-  value,
-  'aria-label': ariaLabel,
-  onChange,
-  disabled = false,
-  children,
-  className = '',
+export function SelectField<T extends string>({
+  value, options, label, onValueChange, disabled = false, fullWidth = true, id,
 }: {
-  value: string;
-  'aria-label'?: string;
-  onChange: (e: React.ChangeEvent<HTMLSelectElement>) => void;
+  value: T;
+  options: readonly { value: T; label: string }[];
+  label: string;
+  onValueChange: (value: T) => void;
   disabled?: boolean;
-  children: ReactNode;
-  className?: string;
+  fullWidth?: boolean;
+  id?: string;
 }) {
+  // Radix reserves the empty string for its placeholder. The app uses it as
+  // a selectable reset value in some fields.
+  const optionKey = (optionValue: T) => `option:${optionValue}`;
   return (
-    <select
-      aria-label={ariaLabel}
-      value={value}
-      onChange={onChange}
-      disabled={disabled}
-      className={`w-full rounded-[20px] bg-surface/90 px-4 py-3.5 text-[15px] font-black text-foreground shadow-xs border border-surface-border/60 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all cursor-pointer ${className}`}
-    >
-      {children}
-    </select>
+    <Select.Root value={optionKey(value)} disabled={disabled} onValueChange={key => {
+      const option = options.find(item => optionKey(item.value) === key);
+      if (option) onValueChange(option.value);
+    }}>
+      <Select.Trigger id={id} aria-label={label} className={`inline-flex min-h-11 min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface px-3 py-2.5 text-left text-sm font-bold text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-45 ${fullWidth ? 'w-full' : ''}`}>
+        <span className="min-w-0 break-words"><Select.Value /></span>
+        <Select.Icon asChild><IconChevronDown size={17} className="shrink-0 text-foreground/65" aria-hidden="true" /></Select.Icon>
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Content data-careroute-popup position="popper" sideOffset={6} collisionPadding={12} className="z-[130] min-w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-content-available-width)] max-h-[var(--radix-select-content-available-height)] overflow-hidden rounded-xl border border-surface-border bg-surface text-foreground shadow-xl">
+          <Select.ScrollUpButton className="flex h-6 items-center justify-center text-foreground/65"><IconChevronUp size={16} /></Select.ScrollUpButton>
+          <Select.Viewport className="p-1.5">
+            {options.map(option => (
+              <Select.Item key={option.value} value={optionKey(option.value)} className="relative flex min-h-11 cursor-pointer items-center rounded-lg py-2 pl-3 pr-9 text-sm font-semibold outline-none data-[highlighted]:bg-primary/10 data-[highlighted]:text-foreground data-[state=checked]:font-black">
+                <Select.ItemText>{option.label}</Select.ItemText>
+                <Select.ItemIndicator className="absolute right-3 text-primary"><IconCheck size={16} aria-hidden="true" /></Select.ItemIndicator>
+              </Select.Item>
+            ))}
+          </Select.Viewport>
+          <Select.ScrollDownButton className="flex h-6 items-center justify-center text-foreground/65"><IconChevronDown size={16} /></Select.ScrollDownButton>
+        </Select.Content>
+      </Select.Portal>
+    </Select.Root>
   );
 }
 

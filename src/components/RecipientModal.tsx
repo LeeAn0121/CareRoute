@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { captureAccountStorage } from '@/lib/accountStorage';
 import { geocodeRecipientAddress, hasSavedRecipientPosition, isValidCoordinates, type Coordinates } from '@/lib/recipientLocation';
@@ -11,7 +11,7 @@ import PrivateImage from './PrivateImage';
 import { DaumPostcodeEmbed } from 'react-daum-postcode';
 import { IconX, IconSearch, IconCamera, IconUser } from '@tabler/icons-react';
 import { motion } from 'motion/react';
-import { Button, IconButton, Modal, NativeSelect, TextField } from './ui';
+import { Button, IconButton, Modal, SelectField, TextField } from './ui';
 
 interface Recipient {
   id: string;
@@ -59,6 +59,7 @@ export default function RecipientModal({ isOpen, onClose, onSuccess, recipientTo
   const [visitDate, setVisitDate] = useState('');
   
   const [age, setAge] = useState('');
+  const careGradeId = useId();
   const [careGrade, setCareGrade] = useState('');
   const [doorPasscode, setDoorPasscode] = useState('');
   const [parkingMemo, setParkingMemo] = useState('');
@@ -332,7 +333,7 @@ export default function RecipientModal({ isOpen, onClose, onSuccess, recipientTo
           </h2>
           <p className="text-[12px] font-bold text-foreground/50">방문 관리에 필요한 필수 정보를 입력해주세요</p>
         </div>
-        <IconButton onClick={onClose} disabled={isSubmitting} className="shrink-0 w-9 h-9 rounded-full bg-foreground/[0.04] hover:bg-foreground/[0.08]" aria-label="닫기">
+        <IconButton onClick={onClose} disabled={isSubmitting} className="size-11 shrink-0 rounded-full bg-foreground/[0.04] hover:bg-foreground/[0.08]" aria-label="닫기">
           <IconX size={18} />
         </IconButton>
       </div>
@@ -471,15 +472,15 @@ export default function RecipientModal({ isOpen, onClose, onSuccess, recipientTo
                 />
               </div>
               <div className="flex-1">
-                <label className="block">
-                  <span className="block text-[13px] font-bold text-foreground/70 mb-1.5 pl-1">장기요양등급</span>
-                  <NativeSelect value={careGrade} onChange={(e) => setCareGrade(e.target.value)} disabled={isSubmitting}>
-                    <option value="">선택 안 함</option>
-                    {CARE_GRADE_OPTIONS.map((g) => (
-                      <option key={g} value={g}>{g}</option>
-                    ))}
-                  </NativeSelect>
-                </label>
+                <label htmlFor={careGradeId} className="mb-1.5 block pl-1 text-[13px] font-bold text-foreground/70">장기요양등급</label>
+                <SelectField
+                  id={careGradeId}
+                  label="장기요양등급"
+                  value={careGrade}
+                  disabled={isSubmitting}
+                  onValueChange={setCareGrade}
+                  options={[{ value: '', label: '선택 안 함' }, ...CARE_GRADE_OPTIONS.map(grade => ({ value: grade, label: grade }))]}
+                />
               </div>
             </div>
           </div>

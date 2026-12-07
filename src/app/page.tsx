@@ -2,6 +2,7 @@
 import WeatherWidget from '@/components/WeatherWidget';
 import { fetchWeatherForCoord, getWeatherEmojiAndDesc, weatherCache, getGridKey } from '@/lib/weather';
 import { getProvinceCode } from '@/lib/regions';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { IconMap, IconCloud } from '@tabler/icons-react';
 import AuthGate from '@/components/AuthGate';
 import BatchPrintModal from '@/components/BatchPrintModal';
@@ -18,7 +19,7 @@ import ScheduleShareModal from '@/components/ScheduleShareModal';
 import { fetchSharedVisits, mutateSharedVisit, type SharedVisit, type SharedVisitAction } from '@/lib/scheduleSharing';
 import SettingsView from '@/components/SettingsView';
 import Tour from '@/components/Tour';
-import { Button, Chip, IconButton, Modal, NativeSelect, Spinner } from '@/components/ui';
+import { Button, Chip, IconButton, Modal, SelectField, Spinner } from '@/components/ui';
 import VisitCompletionModal from '@/components/VisitCompletionModal';
 import VitalsHistorySheet from '@/components/VitalsHistorySheet';
 import WeeklyPrintModal from '@/components/WeeklyPrintModal';
@@ -127,7 +128,6 @@ function MainApp({ accountEmail, onSignOut }: { accountEmail?: string; onSignOut
   };
 
   const [showRegions, setShowRegions] = useState(false);
-  const [isLayerMenuOpen, setIsLayerMenuOpen] = useState(false);
   const [showWeatherGrid, setShowWeatherGrid] = useState(() => accountStorage.getItem('careroute_show_weather_grid') === 'true');
   const showRegionsRef = useRef(showRegions);
   const showWeatherGridRef = useRef(showWeatherGrid);
@@ -219,7 +219,7 @@ function MainApp({ accountEmail, onSignOut }: { accountEmail?: string; onSignOut
     let remove: (() => Promise<void>) | undefined;
     void import('@capacitor/app').then(async ({ App }) => {
       const listener = await App.addListener('backButton', () => {
-        if (document.querySelector('[role="dialog"][data-state="open"]')) {
+        if (document.querySelector('[role="dialog"][data-state="open"], [data-careroute-popup][data-state="open"]')) {
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
         } else if (activeTab !== 'map') setActiveTab('map');
         else void App.minimizeApp();
@@ -2330,7 +2330,7 @@ useEffect(() => {
             </div>
             <button
               onClick={closeAllHeaderPopups}
-              className="w-8 h-8 flex items-center justify-center rounded-full bg-foreground/5 text-foreground/50 hover:bg-foreground/10 transition-colors"
+              className="flex size-11 shrink-0 items-center justify-center rounded-full bg-foreground/5 text-foreground/75 hover:bg-foreground/10 focus-visible:outline-2 focus-visible:outline-primary"
               aria-label="닫기"
             >
               <IconX size={18} />
@@ -2338,46 +2338,35 @@ useEffect(() => {
           </div>
 
           <div className="flex flex-col gap-3">
-            <NativeSelect
-              className="w-full !bg-foreground/[0.04] !border-0 !rounded-[20px] !py-3.5 !px-4 !text-[15px] !font-bold text-foreground focus:!ring-2 focus:!ring-primary/40 transition-all appearance-none"
-              aria-label="시/도 선택"
+            <SelectField
+              label="시/도 선택"
               value={selectedSido}
-              onChange={(e) => {
+              options={[{ value: '', label: '시/도 선택' }, ...sidos.map(s => ({ value: s.code, label: s.name }))]}
+              onValueChange={value => {
                 autoCenterLocation.current = false;
-                setSelectedSido(e.target.value);
+                setSelectedSido(value);
                 setSelectedSigungu('');
                 setSelectedDong('');
               }}
-            >
-              <option value="">시/도 선택</option>
-              {sidos.map(s => <option key={s.code} value={s.code}>{s.name}</option>)}
-            </NativeSelect>
-
-            <NativeSelect
-              className="w-full !bg-foreground/[0.04] !border-0 !rounded-[20px] !py-3.5 !px-4 !text-[15px] !font-bold text-foreground focus:!ring-2 focus:!ring-primary/40 transition-all appearance-none"
-              aria-label="시/군/구 선택"
+            />
+            <SelectField
+              label="시/군/구 선택"
               value={selectedSigungu}
-              onChange={(e) => {
+              options={[{ value: '', label: '시/군/구 선택' }, ...sigungus.map(s => ({ value: s.code, label: s.name }))]}
+              disabled={!selectedSido}
+              onValueChange={value => {
                 autoCenterLocation.current = false;
-                setSelectedSigungu(e.target.value);
+                setSelectedSigungu(value);
                 setSelectedDong('');
               }}
-              disabled={!selectedSido}
-            >
-              <option value="">시/군/구 선택</option>
-              {sigungus.map(s => <option key={s.code} value={s.code}>{s.name}</option>)}
-            </NativeSelect>
-
-            <NativeSelect
-              className="w-full !bg-foreground/[0.04] !border-0 !rounded-[20px] !py-3.5 !px-4 !text-[15px] !font-bold text-foreground focus:!ring-2 focus:!ring-primary/40 transition-all appearance-none"
-              aria-label="읍/면/동 선택"
+            />
+            <SelectField
+              label="읍/면/동 선택"
               value={selectedDong}
-              onChange={(e) => { autoCenterLocation.current = false; setSelectedDong(e.target.value); }}
+              options={[{ value: '', label: '읍/면/동 선택' }, ...dongs.map(s => ({ value: s.code, label: s.name }))]}
               disabled={!selectedSigungu}
-            >
-              <option value="">읍/면/동 선택</option>
-              {dongs.map(s => <option key={s.code} value={s.code}>{s.name}</option>)}
-            </NativeSelect>
+              onValueChange={value => { autoCenterLocation.current = false; setSelectedDong(value); }}
+            />
           </div>
         </div>
         )}
@@ -2607,19 +2596,17 @@ useEffect(() => {
                 </button>
               </div>
 
-              <label className="flex items-center gap-1.5 min-w-0 max-w-full text-sm font-bold text-foreground/70">
-                <span className="sr-only">정렬</span>
-              <select
-                aria-label="어르신 정렬"
+              <SelectField<'time' | 'name' | 'distance'>
+                label="어르신 정렬"
                 value={sortMode}
-                onChange={(e) => setSortMode(e.target.value as typeof sortMode)}
-                className="bg-surface/90 border border-white/30 dark:border-white/10 rounded-full min-h-11 min-w-0 max-w-full px-3 py-2 text-sm font-black text-foreground/80 focus:outline-none focus:ring-2 focus:ring-primary/30 shadow-xs cursor-pointer"
-              >
-                <option value="time">방문 시간순</option>
-                <option value="name">어르신 이름순</option>
-                <option value="distance">지도 중심 거리순</option>
-              </select>
-              </label>
+                onValueChange={setSortMode}
+                fullWidth={false}
+                options={[
+                  { value: 'time', label: '방문 시간순' },
+                  { value: 'name', label: '어르신 이름순' },
+                  { value: 'distance', label: '지도 중심 거리순' },
+                ]}
+              />
             </div>
 
             {/* One UI 9.0 Filter Chips Carousel */}
@@ -3084,68 +3071,43 @@ useEffect(() => {
         <div id="tour-map-controls" className={`absolute right-4 ${selectedRecipient && !isDetailModalOpen ? 'bottom-[calc(230px+var(--app-safe-bottom))]' : 'bottom-[calc(104px+var(--app-safe-bottom))]'} transition-all duration-300 z-40 flex flex-col items-center gap-3.5 pointer-events-none`}>
 
           <div className="flex flex-col items-center bg-surface/85 supports-[backdrop-filter]:bg-surface/70 backdrop-blur-[40px] saturate-200 rounded-[28px] shadow-[0_16px_40px_rgba(0,0,0,0.12)] border border-white/30 dark:border-white/10 pointer-events-auto p-1.5 gap-1.5">
-            {/* 지도 레이어 (행정구역 경계 + 기상 그리드) 통합 메뉴 */}
-            <div className="relative">
-
-              <AnimatePresence>
-
-              </AnimatePresence>
-            </div>
-
-            <div className="w-7 h-[1px] bg-foreground/10" />
-
-            <div className="relative">
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.90 }}
-                onClick={() => setIsLayerMenuOpen(prev => !prev)}
-                className={`w-11 h-11 flex items-center justify-center rounded-[20px] transition-colors ${(showRegions || showWeatherGrid) ? 'bg-primary text-primary-foreground shadow-md' : 'hover:bg-foreground/[0.04] text-foreground/80'}`}
-                aria-label="지도 레이어" title="지도 레이어"
-              >
-                <IconMap size={22} strokeWidth={2.5} />
-              </motion.button>
-
-              <AnimatePresence>
-                {isLayerMenuOpen && (
-                  <>
-                    <div className="fixed inset-0 z-10" onClick={() => setIsLayerMenuOpen(false)} />
-                    <motion.div
-                      initial={{ opacity: 0, scale: 0.95, x: 8 }}
-                      animate={{ opacity: 1, scale: 1, x: 0 }}
-                      exit={{ opacity: 0, scale: 0.95, x: 8 }}
-                      transition={{ type: 'spring', damping: 28, stiffness: 400 }}
-                      className="map-layer-menu absolute right-[56px] top-1/2 -translate-y-1/2 z-20 bg-surface/95 supports-[backdrop-filter]:bg-surface/85 backdrop-blur-[40px] saturate-200 rounded-[22px] p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.14)] border border-white/30 dark:border-white/10 w-[196px] pointer-events-auto"
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  className={`flex size-11 items-center justify-center rounded-2xl transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary data-[state=open]:ring-2 data-[state=open]:ring-primary/40 ${showRegions || showWeatherGrid ? 'bg-primary text-primary-foreground' : 'text-foreground/80 hover:bg-foreground/5'}`}
+                  aria-label="지도 레이어"
+                  title="지도 레이어"
+                >
+                  <IconMap size={22} strokeWidth={2.5} aria-hidden="true" />
+                </button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content data-careroute-popup side="left" align="end" sideOffset={10} collisionPadding={12} className="z-[80] w-52 max-w-[var(--radix-dropdown-menu-content-available-width)] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto rounded-2xl border border-surface-border bg-surface p-1.5 text-foreground shadow-xl">
+                  {[
+                    { label: '행정구역 경계', icon: IconMap, checked: showRegions, onChange: setShowRegions },
+                    { label: '기상 그리드', icon: IconCloud, checked: showWeatherGrid, onChange: setShowWeatherGrid },
+                  ].map(({ label, icon: Icon, checked, onChange }) => (
+                    <DropdownMenu.CheckboxItem
+                      key={label}
+                      checked={checked}
+                      onCheckedChange={onChange}
+                      onSelect={event => event.preventDefault()}
+                      className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-2.5 py-1.5 text-sm font-bold outline-none data-[highlighted]:bg-primary/10"
                     >
-                      <button
-                        type="button"
-                        onClick={() => setShowRegions(v => !v)}
-                        className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-[16px] hover:bg-foreground/[0.05] transition-colors"
-                      >
-                        <span className="flex items-center gap-2 text-[13px] font-bold text-foreground/80">
-                          <IconMap size={16} /> 행정구역 경계
-                        </span>
-                        <span className={`w-9 h-5 rounded-full transition-colors relative shrink-0 ${showRegions ? 'bg-primary' : 'bg-foreground/15'}`}>
-                          <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${showRegions ? 'translate-x-4' : 'translate-x-0.5'}`} />
-                        </span>
-                      </button>
-                      <button type="button" onClick={() => { setIsLayerMenuOpen(false); setActiveHeaderModal('weather'); }} className="w-full min-h-11 px-3 py-2.5 rounded-[16px] text-left text-sm font-bold text-foreground hover:bg-foreground/[0.05]">현재 지도 위치 날씨</button>
-                      <button
-                        type="button"
-                        onClick={() => setShowWeatherGrid(v => !v)}
-                        className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-[16px] hover:bg-foreground/[0.05] transition-colors"
-                      >
-                        <span className="flex items-center gap-2 text-[13px] font-bold text-foreground/80">
-                          <IconCloud size={16} /> 기상 그리드
-                        </span>
-                        <span className={`w-9 h-5 rounded-full transition-colors relative shrink-0 ${showWeatherGrid ? 'bg-sky-500' : 'bg-foreground/15'}`}>
-                          <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${showWeatherGrid ? 'translate-x-4' : 'translate-x-0.5'}`} />
-                        </span>
-                      </button>
-                    </motion.div>
-                  </>
-                )}
-              </AnimatePresence>
-            </div>
+                      <Icon size={17} aria-hidden="true" className="shrink-0" />
+                      <span className="min-w-0 flex-1 break-words">{label}</span>
+                      <DropdownMenu.ItemIndicator className="shrink-0 text-primary"><IconCheck size={17} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                    </DropdownMenu.CheckboxItem>
+                  ))}
+                  <DropdownMenu.Separator className="my-1 h-px bg-surface-border" />
+                  <DropdownMenu.Item onSelect={() => setActiveHeaderModal('weather')} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-2.5 py-1.5 text-sm font-bold outline-none data-[highlighted]:bg-primary/10">
+                    <IconCloud size={17} aria-hidden="true" className="shrink-0" />
+                    현재 지도 위치 날씨
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
 
             <div className="w-7 h-[1px] bg-foreground/10" />
 

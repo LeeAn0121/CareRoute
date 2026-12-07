@@ -3,6 +3,8 @@ import { CareRouteDevice, downloadBlob } from '@/lib/native';
 import { Capacitor } from '@capacitor/core';
 import { fetchAllRecipientsForExport } from '@/lib/recipientExport';
 import React, { useState, useEffect, useMemo } from 'react';
+import * as RadioGroup from '@radix-ui/react-radio-group';
+import * as Switch from '@radix-ui/react-switch';
 import {
   IconSettings, IconChevronRight, IconChevronDown, IconMoonStars, IconSun, IconDeviceDesktop, IconBug, IconRefresh, IconBellRinging, IconCheck, IconAlertTriangle, IconInfoCircle, IconBrandGoogle, IconCalendarEvent, IconMapPin, IconSparkles, IconHelp, IconDownload, IconUpload, IconFileSpreadsheet, IconExternalLink, IconAlertCircle, IconSearch, IconX, IconTypography, IconShieldCheck, IconSwitchHorizontal, IconLogout
 } from '@tabler/icons-react';
@@ -109,6 +111,9 @@ const colorThemes = [
   { id: 'theme-purple', name: '퍼플', color: 'bg-[#AF52DE]' },
   { id: 'theme-teal', name: '틸', color: 'bg-[#32ADE6]' },
 ];
+
+const preferenceFocusClass = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground';
+const radioOptionClass = `flex min-h-[44px] min-w-0 cursor-pointer items-center justify-center rounded-[11px] border border-transparent px-1.5 py-1.5 text-center font-bold whitespace-normal text-foreground/75 transition-colors [overflow-wrap:anywhere] hover:bg-surface hover:text-foreground data-[state=checked]:border-foreground/65 data-[state=checked]:bg-surface data-[state=checked]:text-foreground data-[state=checked]:shadow-xs ${preferenceFocusClass}`;
 
 export default function SettingsView({ 
   accountEmail,
@@ -249,8 +254,7 @@ export default function SettingsView({
     window.dispatchEvent(new Event('careroute:notification-permission'));
   };
 
-  const handleLargeFontToggle = () => {
-    const next = !isLargeFont;
+  const handleLargeFontToggle = (next: boolean) => {
     setIsLargeFont(next);
     localStorage.setItem('careroute_large_font', String(next));
     if (next) {
@@ -793,37 +797,36 @@ export default function SettingsView({
 
                 {/* 사전 알림 리드타임 설정 */}
                 <div id="section-lead" className="px-4 py-3.5 flex flex-col gap-2">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="text-[16px] font-bold text-black dark:text-white tracking-tight block">
-                        사전 리마인더 알림 시점
-                      </span>
-                      <span className="text-[12px] text-[#8E8E93] dark:text-[#98989D]">
-                        앱 기기 알림에 적용 · 웹은 방문 시작 시각 알림
-                      </span>
-                    </div>
+                  <div>
+                    <span id="settings-lead-label" className="text-base font-bold text-foreground tracking-tight block">
+                      사전 리마인더 알림 시점
+                    </span>
+                    <span id="settings-lead-description" className="block text-xs text-foreground/75 [overflow-wrap:anywhere]">
+                      앱 기기 알림에 적용 · 웹은 방문 시작 시각 알림
+                    </span>
                   </div>
 
-                  <div className="flex p-1 bg-[#E3E3E8] dark:bg-[#2C2C2E] rounded-[14px]">
+                  <RadioGroup.Root
+                    aria-labelledby="settings-lead-label"
+                    aria-describedby="settings-lead-description"
+                    value={notifLeadTime}
+                    onValueChange={handleLeadTimeChange}
+                    className="grid grid-cols-3 gap-1 rounded-[14px] bg-surface-muted p-1"
+                  >
                     {[
                       { val: '10', label: '10분 전' },
                       { val: '15', label: '15분 전' },
                       { val: '30', label: '30분 전' },
                     ].map(item => (
-                      <button
+                      <RadioGroup.Item
                         key={item.val}
-                        type="button"
-                        onClick={() => handleLeadTimeChange(item.val)}
-                        className={`flex-1 py-1.5 rounded-[11px] font-black text-[12px] transition-all ${
-                          notifLeadTime === item.val
-                            ? 'bg-white dark:bg-[#636366] text-black dark:text-white shadow-xs'
-                            : 'text-[#6D6D72] dark:text-[#AEAEB2] hover:text-black dark:hover:text-white'
-                        }`}
+                        value={item.val}
+                        className={`${radioOptionClass} text-xs`}
                       >
                         {item.label}
-                      </button>
+                      </RadioGroup.Item>
                     ))}
-                  </div>
+                  </RadioGroup.Root>
                 </div>
               </div>
             </div>
@@ -841,30 +844,30 @@ export default function SettingsView({
                     <div className="w-[32px] h-[32px] rounded-[10px] bg-[#8E8E93] text-white flex items-center justify-center shrink-0 shadow-2xs">
                       <IconSun size={18} strokeWidth={2.5} />
                     </div>
-                    <span className="text-[16px] font-bold text-black dark:text-white tracking-tight">화면 모드 (테마)</span>
+                    <span id="settings-theme-label" className="min-w-0 text-base font-bold text-foreground tracking-tight">화면 모드 (테마)</span>
                   </div>
 
-                  <div className="flex p-1 bg-[#E3E3E8] dark:bg-[#2C2C2E] rounded-[14px]">
+                  <RadioGroup.Root
+                    aria-labelledby="settings-theme-label"
+                    value={theme ?? ''}
+                    onValueChange={setTheme}
+                    className="grid grid-cols-3 gap-1 rounded-[14px] bg-surface-muted p-1"
+                  >
                     {[
-                      { id: 'light', label: '라이트', icon: <IconSun size={15} strokeWidth={2.5} /> },
-                      { id: 'dark', label: '다크', icon: <IconMoonStars size={15} strokeWidth={2.5} /> },
-                      { id: 'system', label: '자동 (시스템)', icon: <IconDeviceDesktop size={15} strokeWidth={2.5} /> },
-                    ].map(t => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setTheme(t.id)}
-                        className={`flex-1 py-2 rounded-[11px] font-black text-[13px] flex items-center justify-center gap-1.5 transition-all ${
-                          theme === t.id 
-                            ? 'bg-white dark:bg-[#636366] text-black dark:text-white shadow-[0_2px_8px_rgba(0,0,0,0.12)]' 
-                            : 'text-[#6D6D72] dark:text-[#AEAEB2] hover:text-black dark:hover:text-white'
-                        }`}
+                      { id: 'light', label: '라이트', icon: IconSun },
+                      { id: 'dark', label: '다크', icon: IconMoonStars },
+                      { id: 'system', label: '자동 (시스템)', icon: IconDeviceDesktop },
+                    ].map(({ id, label, icon: Icon }) => (
+                      <RadioGroup.Item
+                        key={id}
+                        value={id}
+                        className={`${radioOptionClass} flex-wrap gap-x-1.5 gap-y-0.5 text-[13px]`}
                       >
-                        {t.icon}
-                        {t.label}
-                      </button>
+                        <Icon size={15} strokeWidth={2.5} className="shrink-0" aria-hidden="true" />
+                        <span className="min-w-0">{label}</span>
+                      </RadioGroup.Item>
                     ))}
-                  </div>
+                  </RadioGroup.Root>
                 </div>
 
                 {/* 강조 컬러 테마 */}
@@ -873,60 +876,56 @@ export default function SettingsView({
                     <div className="w-[32px] h-[32px] rounded-[10px] bg-[#34C759] text-white flex items-center justify-center shrink-0 shadow-2xs">
                       <IconSparkles size={18} strokeWidth={2.5} />
                     </div>
-                    <span className="text-[16px] font-bold text-black dark:text-white tracking-tight">강조 컬러 선택</span>
+                    <span id="settings-color-label" className="min-w-0 text-base font-bold text-foreground tracking-tight">강조 컬러 선택</span>
                   </div>
 
-                  <div className="grid grid-cols-6 gap-2 pt-1">
+                  <RadioGroup.Root
+                    aria-labelledby="settings-color-label"
+                    value={colorTheme}
+                    onValueChange={handleColorThemeChange}
+                    className="grid grid-cols-[repeat(auto-fit,minmax(56px,1fr))] gap-2 pt-1"
+                  >
                     {colorThemes.map(t => (
-                      <button
+                      <RadioGroup.Item
                         key={t.id}
-                        type="button"
-                        onClick={() => handleColorThemeChange(t.id)}
-                        className={`flex flex-col items-center justify-center py-2 rounded-[14px] transition-all gap-1.5 ${
-                          colorTheme === t.id ? 'bg-[#007AFF]/10 ring-2 ring-[#007AFF]' : 'bg-[#F2F2F7] dark:bg-[#2C2C2E]'
-                        }`}
-                        title={t.name}
+                        value={t.id}
+                        className={`${radioOptionClass} flex-col gap-1.5 bg-surface-muted text-xs`}
                       >
-                        <div className={`w-5 h-5 rounded-full shadow-sm border border-white/40 ${t.color}`} />
-                        <span className="text-[10px] font-bold truncate max-w-[42px] text-center text-[#8E8E93] dark:text-[#98989D]">
-                          {t.name.split('/')[0]}
-                        </span>
-                      </button>
+                        <span className={`size-5 shrink-0 rounded-full border border-foreground/30 shadow-xs ${t.color}`} aria-hidden="true" />
+                        <span className="w-full">{t.name}</span>
+                      </RadioGroup.Item>
                     ))}
-                  </div>
+                  </RadioGroup.Root>
                 </div>
 
                 {/* 어르신/현장 맞춤 큰 글씨 가독성 모드 */}
-                <div id="section-font" className="px-4 py-3.5 flex items-center justify-between">
+                <div id="section-font" className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3.5">
                   <label htmlFor="large-font-toggle" className="flex flex-1 min-w-0 items-center gap-3 min-h-12 cursor-pointer">
-                    <div className="w-[32px] h-[32px] rounded-[10px] bg-[#AF52DE] text-white flex items-center justify-center shrink-0 shadow-2xs">
+                    <span className="w-[32px] h-[32px] rounded-[10px] bg-[#AF52DE] text-white flex items-center justify-center shrink-0 shadow-2xs" aria-hidden="true">
                       <IconTypography size={18} strokeWidth={2.5} />
-                    </div>
-                    <div>
-                      <span className="text-[16px] font-bold text-black dark:text-white tracking-tight block">
+                    </span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      <span id="settings-large-font-label" className="text-base font-bold text-foreground tracking-tight block">
                         큰 글씨 가독성 모드
                       </span>
-                      <span className="text-[12px] text-[#8E8E93] dark:text-[#98989D]">
+                      <span id="settings-large-font-description" className="block text-xs text-foreground/75">
                         야외 현장 및 어르신 카드 글자 크기 확대
                       </span>
-                    </div>
+                    </span>
                   </label>
 
-                  <button
-                    type="button"
-                    onClick={handleLargeFontToggle}
+                  <Switch.Root
                     id="large-font-toggle"
-                    role="switch"
-                    aria-checked={isLargeFont}
-                    aria-label="큰 글씨 가독성 모드"
-                    className={`w-12 h-7 rounded-full p-0.5 transition-colors duration-200 ease-in-out ${
-                      isLargeFont ? 'bg-[#34C759]' : 'bg-[#E5E5EA] dark:bg-[#3A3A3C]'
-                    }`}
+                    aria-labelledby="settings-large-font-label"
+                    aria-describedby="settings-large-font-description"
+                    checked={isLargeFont}
+                    onCheckedChange={handleLargeFontToggle}
+                    className={`group grid min-h-[44px] w-12 cursor-pointer place-items-center rounded-full ${preferenceFocusClass}`}
                   >
-                    <div className={`w-6 h-6 rounded-full bg-white shadow-xs transition-transform duration-200 ease-in-out ${
-                      isLargeFont ? 'translate-x-5' : 'translate-x-0'
-                    }`} />
-                  </button>
+                    <span className="flex h-7 w-full items-center rounded-full border border-foreground/65 bg-surface-muted px-0.5 transition-colors group-data-[state=checked]:bg-primary">
+                      <Switch.Thumb className="size-5 rounded-full border border-foreground/65 bg-foreground shadow-xs transition-transform data-[state=checked]:translate-x-5 data-[state=checked]:bg-primary-foreground motion-reduce:transition-none" />
+                    </span>
+                  </Switch.Root>
                 </div>
               </div>
             </div>
